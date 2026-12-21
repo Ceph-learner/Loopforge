@@ -1,0 +1,19 @@
+[package]
+name = "loopforge-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+loopforge-audio.workspace = true
+loopforge-dsp.workspace = true
+loopforge-models.workspace = true
+egui.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+egui_extras.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,166 @@
+use std::path::PathBuf;
+
+use loopforge_audio::AudioProcessInfo;
+use loopforge_dsp::{KeyDetectionResult, KeyDetectorKind};
+use loopforge_models::{DownloadProgress, ModelId, ModelStatus, all_model_specs};
+
+use crate::theme::ThemeMode;
+
+/// Active audio input source selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SourceMode {
+    #[default]
+    OfflineFile,
+    SystemDefaultLoopback,
+    ProcessLoopback,
+    SimulatedTestTone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerKind {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActionBanner {
+    pub kind: BannerKind,
+    pub title: String,
+    pub detail: String,
+}
+
+/// UI snapshot of one registered model slot.
+#[derive(Debug, Clone)]
+pub struct ModelRowState {
+    pub id: ModelId,
+    pub display_name: String,
+    pub role: String,
+    pub license_name: String,
+    pub commercial_use_allowed: bool,
+    pub expected_sha256_prefix: Option<String>,
+    pub has_download_url: bool,
+    pub status: ModelStatus,
+    pub active_progress: Option<DownloadProgress>,
+}
+
+/// Pure UI state owned by the presentation layer and driven cleanly by background events.
+#[derive(Debug, Clone)]
+pub struct LoopforgeUiState {
+    pub theme: ThemeMode,
+    pub applied_theme: Option<ThemeMode>,
+    pub offline_mode: bool,
+    pub source_mode: SourceMode,
+    pub processes: Vec<AudioProcessInfo>,
+    pub selected_pid: Option<u32>,
+    pub is_capturing: bool,
+    pub live_peak: f32,
+    pub busy_label: Option<String>,
+
+    // Loaded audio metadata & waveform envelope
+    pub audio_label: Option<String>,
+    pub sample_rate: Option<u32>,
+    pub channels: Option<u16>,
+    pub duration_secs: f32,
+    pub waveform_peaks: Vec<(f32, f32)>,
+
+    // Key detection
+    pub key_detector_kind: KeyDetectorKind,
+    pub key_result: Option<KeyDetectionResult>,
+
+    // 2-stem separation
+    pub has_stems: bool,
+    pub export_vocals: bool,
+    pub export_instrumental: bool,
+
+    // Drums & bass MIDI
+    pub bpm: f32,
+    pub drum_hit_count: Option<usize>,
+    pub bass_note_count: Option<usize>,
+
+    // Model manager modal
+    pub models_dir: PathBuf,
+    pub show_model_manager: bool,
+    pub model_rows: Vec<ModelRowState>,
+
+    // Runtime diagnostics
+    pub runtime_available: bool,
+    pub runtime_summary: String,
+    pub banner: Option<ActionBanner>,
+}
+
+impl Default for LoopforgeUiState {
+    fn default() -> Self {
+        let model_rows = all_model_specs()
+            .iter()
+            .map(|spec| ModelRowState {
+                id: spec.id,
+                display_name: spec.display_name.to_string(),
+                role: spec.role.to_string(),
+                license_name: spec.license.name.to_string(),
+                commercial_use_allowed: spec.license.commercial_use_allowed,
+                expected_sha256_prefix: match spec.hash_policy {
+                    loopforge_models::HashPolicy::VerifiedSha256(h) => Some(h[..12].to_string()),
+                    loopforge_models::HashPolicy::PendingVerification => None,
+                },
+                has_download_url: !spec.default_urls.is_empty(),
+                status: ModelStatus::NotInstalled,
+                active_progress: None,
+            })
+            .collect();
+
+        Self {
+            theme: ThemeMode::Dark,
+            applied_theme: None,
+            offline_mode: false,
+            source_mode: SourceMode::OfflineFile,
+            processes: Vec::new(),
+            selected_pid: None,
+            is_capturing: false,
+            live_peak: 0.0,
+            busy_label: None,
+            audio_label: None,
+            sample_rate: None,
+            channels: None,
+            duration_secs: 0.0,
+            waveform_peaks: Vec::new(),
+            key_detector_kind: KeyDetectorKind::DroneV2,
+            key_result: None,
+            has_stems: false,
+            export_vocals: true,
+            export_instrumental: true,
+            bpm: 120.0,
+            drum_hit_count: None,
+            bass_note_count: None,
+            models_dir: PathBuf::from("<unresolved>"),
+            show_model_manager: false,
+            model_rows,
+            runtime_available: false,
+            runtime_summary: "ONNX Runtime not checked yet".to_string(),
+            banner: None,
+        }
+    }
+}
+
+/// Commands emitted by the pure `egui` view layer to the desktop application controller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiCommand {
+    ToggleTheme,
+    ToggleOfflineMode,
+    RefreshProcesses,
+    OpenAudioFile,
+    StartCapture,
+    StopCapture,
+    ExportRawWav,
+    RunKeyDetection,
+    RunStemSeparation,
+    ExportSelectedStems,
+    RunDrumTranscription,
+    ExportDrumsMidi,
+    RunBassTranscription,
+    ExportBassMidi,
+    DownloadModel(ModelId),
+    ImportModelFile(ModelId),
+    DismissBanner,
+}

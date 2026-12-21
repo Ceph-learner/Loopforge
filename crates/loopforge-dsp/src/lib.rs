@@ -1,0 +1,32 @@
+//! Signal processing, key detection (`drone-v2` + pluggable upgrade trait),
+//! MDX-Net 2-stem 6-second chunked STFT/ISTFT driver, ADTOF drum peak picking & MIDI export,
+//! and clean-room pYIN + Viterbi bass transcription & MIDI export.
+
+pub mod bass;
+pub mod cqt;
+pub mod drums;
+pub mod error;
+pub mod key_detect;
+pub mod separation;
+
+pub use bass::{
+    BassNote, BassSegmentConfig, BassTranscriber, PitchFrame, PyinConfig, segment_bass_notes,
+    track_bass_f0, write_bass_midi,
+};
+pub use cqt::{
+    DRONE_BINS_PER_OCT, DRONE_FMIN_HZ, DRONE_HOP, DRONE_N_CORE, DRONE_N_OCT, DRONE_N_TOTAL,
+    DRONE_PAD_SEMI, DRONE_SR, DroneCqtExtractor,
+};
+pub use drums::{
+    AdtofDrumTranscriber, AdtofPeakConfig, DrumClass, DrumHit, DrumTranscriber, pick_drum_peaks,
+    write_drums_midi,
+};
+pub use error::DspError;
+pub use key_detect::{
+    DroneV2KeyDetector, KeyDetectionResult, KeyDetector, KeyDetectorKind, Mode, MusicalKey,
+    SheetSage2UpgradeDescriptor, Tonic,
+};
+pub use separation::{
+    MdxConfig, MdxNet2StemSeparator, SeparatedStems, StemSeparator, chunked_overlap_add,
+    istft_stereo, stft_stereo,
+};
