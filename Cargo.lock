@@ -1715,7 +1715,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loopforge-app"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "eframe",
  "egui",
@@ -1736,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "loopforge-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hound",
  "rubato",
@@ -1750,7 +1750,7 @@ dependencies = [
 
 [[package]]
 name = "loopforge-dsp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "loopforge-audio",
  "loopforge-inference",
@@ -1767,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "loopforge-inference"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ndarray",
  "ort",
@@ -1779,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "loopforge-models"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "directories",
  "reqwest",
@@ -1792,7 +1792,7 @@ dependencies = [
 
 [[package]]
 name = "loopforge-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "egui",
  "egui_extras",

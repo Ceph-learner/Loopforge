@@ -28,7 +28,7 @@ Loopforge is built with pure Rust, native `egui`, and dynamically loaded ONNX Ru
 
 ## Quick Start
 
-1. **Download** from [Releases](https://github.com/Ceph-learner/Loopforge/releases): choose the installer `Loopforge-v0.1.0-Setup-Windows-x64.exe` or the portable archive `Loopforge-v0.1.0-Windows-x64-Portable.zip`.
+1. **Download** from [Releases](https://github.com/Ceph-learner/Loopforge/releases): choose the installer `Loopforge-v0.1.1-Setup-Windows-x64.exe` or the portable archive `Loopforge-v0.1.1-Windows-x64-Portable.zip`.
 2. **Launch** `Loopforge.exe`:
    - Official Microsoft **`onnxruntime.dll` (DirectML 1.24.4)** is bundled for DirectX 12 GPU acceleration with automatic CPU fallback.
    - **`drone-v2.onnx` (0.44 MB, MIT)** is bundled inside the binary for instant offline key detection.
