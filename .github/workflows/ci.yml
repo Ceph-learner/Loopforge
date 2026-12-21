@@ -55,7 +55,7 @@ jobs:
           curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz" \
             -o "$RUNNER_TEMP/ort/ort.tgz"
           tar -xzf "$RUNNER_TEMP/ort/ort.tgz" -C "$RUNNER_TEMP/ort"
-          LIB_PATH="$(find "$RUNNER_TEMP/ort" -name 'libonnxruntime.so' -type f | head -n 1)"
+          LIB_PATH="$(find "$RUNNER_TEMP/ort" -name 'libonnxruntime.so' \( -type f -o -type l \) | head -n 1)"
           test -n "$LIB_PATH"
           echo "ORT_DYLIB_PATH=$LIB_PATH" >> "$GITHUB_ENV"
           echo "LOOPFORGE_REQUIRE_ORT_TEST=1" >> "$GITHUB_ENV"

@@ -51,16 +51,19 @@ pub fn runtime_library_filename() -> &'static str {
 }
 
 /// Build the ordered list of candidate paths inspected when discovering ONNX Runtime.
+/// When `explicit_override` is supplied, only that path is checked so invalid overrides fail
+/// loudly instead of silently falling back to an unrelated environment library.
 pub fn candidate_runtime_paths(
     explicit_override: Option<&Path>,
     models_dir: Option<&Path>,
 ) -> Vec<PathBuf> {
+    if let Some(p) = explicit_override {
+        return vec![p.to_path_buf()];
+    }
+
     let mut candidates = Vec::new();
     let lib_name = runtime_library_filename();
 
-    if let Some(p) = explicit_override {
-        candidates.push(p.to_path_buf());
-    }
     for var in ["LOOPFORGE_ORT_DYLIB", "ORT_DYLIB_PATH"] {
         if let Ok(val) = std::env::var(var)
             && !val.trim().is_empty()
