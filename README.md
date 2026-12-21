@@ -1,101 +1,173 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/brand/loopforge_dark.svg" />
+  <img src="assets/brand/loopforge_light.svg" alt="Loopforge" width="96" />
+</picture>
+
 # Loopforge
 
-**Loopforge** is a native Rust desktop utility for building practice-ready audio stems and reference MIDI from music tracks or live desktop playback:
+**纯本地 · 轻量原生**的练习伴奏分轨、鼓/贝斯 MIDI 转写与听调练耳工具
 
-**Capture / Import → 2-Stem Separation (Vocals / Instrumental) → WAV Export → Drums & Bass MIDI → Key / Tonic Detection**
+简体中文 · [English](README.en.md)
 
-Built with native `egui` and ONNX Runtime (`ort` dynamic loading), Loopforge keeps everything in a single Rust binary without embedded Python interpreters, PyTorch environments, or WebView runtimes.
+<a href="https://github.com/Ceph-learner/Loopforge/releases"><img src="https://github.com/Ceph-learner/Loopforge/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+<a href="https://github.com/Ceph-learner/Loopforge/releases"><img src="https://img.shields.io/github/v/release/Ceph-learner/Loopforge?style=flat-square&color=8E48FF&label=Release" alt="Release" /></a>
+<img src="https://img.shields.io/badge/Platform-Windows%2011%20(x64)-0078D4?style=flat-square" alt="Windows 11" />
+<a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" /></a>
 
-> [!NOTE]
-> Loopforge is under active early development. Linux builds and automated CI verify core DSP, model verification, audio I/O, and `drone-v2` ONNX CPU inference. Real Windows 11 WASAPI process-loopback audio capture, DirectML/CUDA acceleration, and interactive desktop UI verification require manual execution on Windows 11 hardware (see [docs/WINDOWS_VERIFICATION.md](docs/WINDOWS_VERIFICATION.md)).
+</div>
 
-## Scope & Feature Boundaries
+<br />
 
-### Included
-- **Offline audio import** and **Windows WASAPI loopback capture** (default render device and process-specific loopback via `wasapi`, targeting Windows 11 / Win10 Build 20348+).
-- **2-Stem separation** pipeline (Vocals / Instrumental) structured around MDX-Net ONNX models with 6-second overlap-add chunking.
-- **WAV export** for raw audio and separated stems via `hound`.
-- **Drum transcription to MIDI** (5-class GM drum map via ADTOF ONNX interface + calibrated peak picking).
-- **Bass transcription to MIDI** (pure-Rust **pYIN + Viterbi** F0 tracker paired with spectral-flux onset and confidence-gradient segmentation).
-- **Key & tonic detection** for ear training (bundled `drone-v2.onnx`, MIT license, pluggable `KeyDetector` interface for optional larger future models).
+Loopforge 使用纯 Rust + 原生 `egui` + ONNX Runtime（动态加载）构建，无需 Python、PyTorch、TensorFlow 或 WebView 环境，聚焦一条清晰、可控的核心链路：
 
-### Explicitly Out of Scope
-- **Guitar / chord recognition** (omitted to focus on reliable practice outputs).
-- **Compressed audio encoding** (no MP3/AAC/OGG encoding or audio/video muxing).
-- **Cloud APIs or user accounts** (all inference runs strictly locally).
+**实时环回 / 本地导入 → AI 2 轨分轨（人声 / 伴奏）→ 选轨导出 WAV → 鼓组与贝斯转 MIDI → 调性 / 主音检测**
 
-## Audio Codec & Format Boundaries
+适合导出伴奏后边播边弹乐器录屏，也适合配合听调练耳识别主音、关系调与 Camelot 编号。
 
-Loopforge uses pure-Rust **`symphonia` (decode) + `hound` (WAV read/write) + `rubato` (resampling)**. This avoids runtime FFmpeg detection failures for common audio formats, with the following explicit boundaries:
+---
 
-| Capability | Library | Supported | Not Supported |
-|---|---|---|---|
-| Decoding | `symphonia` 0.6 | WAV, MP3, FLAC, OGG-Vorbis, AAC/M4A, ALAC, AIFF, MKV audio | **WMA**, proprietary codecs, video/audio muxing |
-| Resampling | `rubato` 5.1 | High-quality FFT / synchronous & asynchronous sample-rate conversion | — |
-| Export / Encoding | `hound` 3.5 | **WAV** (16-bit PCM, 32-bit float) | **MP3, AAC, OGG, FLAC encoding** (future compressed export would require an external encoder or separate library) |
+## 快速上手
 
-## Network Behavior & Offline Mode
+1. **下载**：前往 [Releases](https://github.com/Ceph-learner/Loopforge/releases) 下载安装版 `Loopforge-v0.1.0-Setup-Windows-x64.exe`，或免安装便携版 `Loopforge-v0.1.0-Windows-x64-Portable.zip`。
+2. **开箱启动**：双击运行 `Loopforge.exe`。
+   - 发行包已随附微软官方 **`onnxruntime.dll`（DirectML 1.24.4，支持核显/独显加速并自动回退 CPU）**。
+   - 调性检测模型 **`drone-v2.onnx`（0.44 MB，MIT）已内置**，无需联网即可直接使用。
+   - 贝斯转 MIDI 为纯 Rust **pYIN + Viterbi** 实现，零额外下载。
+3. **可选模型（2 轨分轨与鼓组转写）**：点击右上角 **「模型管理」**。
+   - 在线环境点击 **「下载」**（支持 HTTP `Range` 断点续传与 SHA-256 校验）；
+   - 离线或有网盘备份时，点击 **「手动导入本地文件...」**，只要 **SHA-256 校验值一致**即可启用，不限制文件来源。
 
-Loopforge performs zero background telemetry or automatic network checks.
+> 所有模型统一存放在固定用户目录（Windows：`%LOCALAPPDATA%\Loopforge\models\`；Linux：`~/.local/share/loopforge/models/`），不会随当前工作目录或盘符变化。
 
-| Action | Network Activity | Controlled By |
-|---|---|---|
-| Application startup | **None** | Always offline |
-| Loading bundled `drone-v2.onnx` | **None** (extracted from embedded binary bytes and verified by SHA-256) | Always local |
-| Detecting key, separating stems, transcribing drums/bass | **None** (pure local inference) | Always local |
-| Downloading an optional model from the Model Manager | **HTTPS `HEAD` / `GET` with `Range` resume** to the model's configured release URL | Explicit user click; **blocked when Offline Mode is enabled** |
-| Importing a local model file | **None** (SHA-256 verified before atomic installation) | Works 100% offline |
+详细操作流程见 [用户指南](docs/USER_GUIDE.md) 与 [常见问题](docs/FAQ.md)。
 
-All downloaded or manually imported model files are validated strictly by **SHA-256 checksum**—the source channel (official release, mirror, or local file transfer) does not matter as long as the SHA-256 matches the pinned digest.
+---
 
-Models are stored in a fixed per-user local data directory resolved via `directories::ProjectDirs` (independent of current working directory or drive letter):
-- Windows: `%LOCALAPPDATA%\Loopforge\models\`
-- Linux: `~/.local/share/loopforge/models/` (or `$XDG_DATA_HOME/loopforge/models/`)
+## 界面预览
 
-## ONNX Runtime Setup
+<p align="center">
+  <img src="docs/images/preview_dark.png" alt="Loopforge 深色主题界面预览（示意图）" width="880" />
+</p>
 
-Loopforge loads ONNX Runtime dynamically (`ort` with `load-dynamic`) so a missing runtime library produces a clear actionable error rather than preventing startup.
+<p align="center">
+  <img src="docs/images/preview_light.png" alt="Loopforge 浅色主题界面预览（示意图）" width="880" />
+</p>
 
-- **Windows**: Place `onnxruntime.dll` (DirectML-enabled or CPU build) beside `loopforge-app.exe`, or set `ORT_DYLIB_PATH` to the full DLL path. Execution provider priority defaults to **DirectML → CUDA (if built with `--features cuda`) → CPU** with automatic CPU fallback.
-- **Linux**: Set `ORT_DYLIB_PATH` to `libonnxruntime.so`, or place it beside the executable.
+<p align="center"><sub>以上为按当前设计系统与布局绘制的合成数据界面预览图；Windows 11 实机渲染效果待本地真机确认。</sub></p>
 
-## Building & Testing
+---
+
+## 核心功能与范围边界
+
+### 已保留的核心能力
+
+| 模块 | 实现说明 |
+| :--- | :--- |
+| **音频捕获与导入** | 本地音频导入；Windows 系统默认输出环回与**指定进程环回**（`wasapi`，支持仅抓指定播放器声音，目标基线 Windows 11 / Win10 Build 20348+） |
+| **AI 2 轨分轨** | 集成 `UVR-MDX-NET-Inst_HQ_3.onnx`（居中 Hann STFT/ISTFT，约 5.92 秒分块重叠相加，保守适配 8 GB 显存 / 16 GB 内存），输出人声 / 伴奏并支持选轨导出 WAV |
+| **鼓组转 MIDI** | 集成 `ADTOF Frame_RNN`（5 分类：底鼓 / 军鼓 / 通鼓 / 踩镲 / 吊镲，校准峰值拾取），导出 GM 第 10 通道（0-indexed 9）SMF Type-0 MIDI |
+| **贝斯转 MIDI** | 纯 Rust **pYIN + Viterbi** 基频追踪 + 谱通量 onset / 置信度梯度切分（零 `madmom` 依赖），导出 GM Electric Bass（#33）MIDI |
+| **调性 / 主音检测** | 内置 `drone-v2.onnx`（208→192 bin CQT），显示主调、Camelot 编号、关系大小调与 Top-3 候选；底层通过 `KeyDetector` 抽象预留可选大模型升级槽位（如 `SheetSage2-Refined`） |
+| **原生双主题与双语** | 自定义 `egui` 设计系统、Lucide SVG 图标、系统中文字体自动回退，支持深色/浅色主题与 **简体中文 / English** 实时切换 |
+
+### 明确不做
+
+- **吉他 / 和弦识别**：当前聚焦可练习可用的分轨、鼓贝斯 MIDI 与调性检测，不再包含和弦识别。
+- **压缩格式编码导出**：不提供 MP3 / AAC / OGG / FLAC 编码导出，也不做音视频混流。
+- **云端 API / 账号体系**：所有推理均在本地执行，不上传用户音频。
+
+---
+
+## 音频编解码范围说明
+
+Loopforge 使用纯 Rust 组合 **`symphonia`（解码）+ `rubato`（重采样）+ `hound`（WAV 读写）**，可避免常见格式的 FFmpeg 检测失败问题，实际支持边界如下：
+
+| 环节 | 依赖库 | 支持 | 不支持 |
+| :--- | :--- | :--- | :--- |
+| 解码 | `symphonia` 0.6 | WAV、MP3、FLAC、OGG-Vorbis、AAC/M4A、ALAC、AIFF、MKV 音轨 | **WMA**、专有加密格式、音视频混流 |
+| 重采样 | `rubato` 5.1 | 高质量 FFT 同步 / 异步采样率转换 | — |
+| 导出编码 | `hound` 3.5 | **WAV**（16-bit PCM / 32-bit float） | **MP3 / AAC / OGG / FLAC 编码**（后续若需压缩导出仍需额外编码器） |
+
+---
+
+## 联网行为与离线模式
+
+软件启动时**不会**发起任何网络请求，无更新检查、无遥测上报：
+
+| 操作 | 联网行为 | 控制方式 |
+| :--- | :--- | :--- |
+| 启动软件 | **无** | 始终离线 |
+| 使用内置 `drone-v2.onnx` 检测调性 | **无**（从程序内释放并校验 SHA-256） | 始终本地 |
+| 音频导入、环回捕获、2 轨分轨、鼓/贝斯转 MIDI | **无**（纯本地推理） | 始终本地 |
+| 在「模型管理」点击「下载」 | 向模型固定地址发起 **HTTPS `HEAD` / `GET`（含 `Range` 断点续传）** | 仅在用户主动点击且关闭「离线模式」时触发 |
+| 在「模型管理」点击「手动导入本地文件」 | **无**（校验 SHA-256 后原子落盘） | 100% 离线可用 |
+
+---
+
+## 模型列表与许可证提醒
+
+| 模型 | 用途 | 体积 | 分发方式 | 许可证 | 商用 |
+| :--- | :--- | ---: | :--- | :--- | :--- |
+| `drone-v2.onnx` | 默认调性/主音检测 | 0.44 MB | 内置安装包 | MIT | 允许 |
+| `UVR-MDX-NET-Inst_HQ_3.onnx` | 2 轨分轨（伴奏 / 人声） | 63.7 MB | 按需下载 / 手动导入 | MIT | 允许 |
+| `adtof_frame_rnn.onnx` | 5 分类鼓组转 MIDI | 2.07 MB | 按需下载 / 手动导入 | **CC BY-NC-SA 4.0** | **禁止商用** |
+| `SheetSage2-Refined`（预留） | 可选日摇/动漫调性升级路径 | ~2.77 GB | 外部 / 分片 / 手动导入（暂未接入主链路） | **CC BY-NC 4.0** | **禁止商用** |
+
+所有模型 SHA-256 摘要与上游来源详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+---
+
+## 运行环境与安全校验
+
+- **目标平台**：Windows 11（64 位）；按进程环回机制官方面向 Windows 11（Win10 Build 20348+ 可用，保守按 Windows 11 标注）。
+- **参考配置**：Windows 11 · RTX 5060 Ti 8 GB 显存 · 16 GB 内存（CI 已验证双平台构建、单测、`drone-v2` 真实 ONNX 推理及便携包无环境变量自动加载 `onnxruntime.dll`；真实声卡环回、DirectML GPU 吞吐与桌面交互需按 [WINDOWS_VERIFICATION.md](docs/WINDOWS_VERIFICATION.md) 在真机复测）。
+- **SmartScreen 提示**：发行包暂未代码签名，首次运行时 Windows 可能弹出保护提示，点击「更多信息 → 仍要运行」即可。建议在 PowerShell 中校验 Release 附件中的 `SHA256SUMS.txt`：
+  ```powershell
+  Get-FileHash .\Loopforge-v0.1.0-Setup-Windows-x64.exe -Algorithm SHA256
+  ```
+
+---
+
+## 从源码构建与命令行工具
 
 ```bash
-# Check formatting and lints
+# 格式与静态检查
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 
-# Run tests (set ORT_DYLIB_PATH to run real ONNX Runtime inference tests)
-cargo test --workspace
+# 自动化测试（设置 ORT_DYLIB_PATH 可启用真实 ONNX 推理测试）
+cargo test --workspace -- --nocapture
 
-# License check (requires cargo-deny)
+# 依赖许可证审计
 cargo deny check licenses
+
+# 编译发布版 GUI 与 CLI（产物为 target/release/Loopforge 和 target/release/loopforge-cli）
+cargo build --release -p loopforge-app
 ```
 
-### Headless CLI Utilities
+独立命令行工具 `loopforge-cli` 常用命令：
 
 ```bash
-# Inspect runtime discovery and fixed model storage path
-cargo run -p loopforge-app -- --probe-runtime
-
-# List registered models and SHA-256 status
-cargo run -p loopforge-app -- --list-models
-
-# Verify and import a local model file into the fixed model directory
-cargo run -p loopforge-app -- --import-model drone-v2 /path/to/drone-v2.onnx
-
-# Decode, optionally resample, and export WAV
-cargo run -p loopforge-app -- --export-wav input.mp3 output.wav --rate 44100
-
-# Run key detection (requires ORT_DYLIB_PATH or bundled runtime DLL/SO)
-cargo run -p loopforge-app -- --detect-key song.wav
-
-# Run pure-Rust pYIN + Viterbi bass MIDI transcription
-cargo run -p loopforge-app -- --transcribe-bass bass.wav bass.mid --bpm 120
+loopforge-cli --probe-runtime                                   # 检查 ONNX Runtime 与固定模型目录
+loopforge-cli --list-models                                     # 列出模型状态与 SHA-256
+loopforge-cli --import-model mdx-net-2stem /path/to/model.onnx  # 离线校验并导入模型
+loopforge-cli --export-wav input.mp3 out.wav --rate 44100       # 解码重采样导出 WAV
+loopforge-cli --detect-key song.mp3                             # 调性/主音检测（JSON）
+loopforge-cli --separate-stems song.mp3 ./stems_out             # 2 轨分轨导出 WAV
+loopforge-cli --transcribe-drums drums.wav drums.mid --bpm 120  # ADTOF 鼓组 MIDI
+loopforge-cli --transcribe-bass bass.wav bass.mid --bpm 120     # pYIN+Viterbi 贝斯 MIDI
 ```
 
-## Licensing
+---
 
-- Source code: **MIT** ([LICENSE](LICENSE))
-- Pre-trained model weights, icons, and third-party notices: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Note that ADTOF drum weights (`CC BY-NC-SA 4.0`) and optional `SheetSage2-Refined` key weights (`CC BY-NC 4.0`) are **non-commercial only**.
+## 文档导航
+
+- [用户指南](docs/USER_GUIDE.md) · [常见问题](docs/FAQ.md) · [更新日志](CHANGELOG.md)
+- [架构说明](docs/ARCHITECTURE.md) · [设计规范](docs/DESIGN.md) · [第三方许可说明](THIRD_PARTY_NOTICES.md)
+- [Windows 11 真机验证步骤](docs/WINDOWS_VERIFICATION.md) · [参与贡献](CONTRIBUTING.md) · [安全策略](SECURITY.md)
+
+## 许可证
+
+源代码采用 **MIT** 许可证（见 [LICENSE](LICENSE)）；模型权重、图标与外部动态库遵循各自独立许可（见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）。

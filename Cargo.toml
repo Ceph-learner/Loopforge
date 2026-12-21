@@ -87,6 +87,8 @@ thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+winresource = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

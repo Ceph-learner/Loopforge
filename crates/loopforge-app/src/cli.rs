@@ -2,9 +2,12 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use loopforge_audio::{decode_file, list_capturable_processes, resample_buffer, write_wav_f32};
-use loopforge_dsp::{BassTranscriber, DroneV2KeyDetector, KeyDetector, write_bass_midi};
+use loopforge_dsp::{
+    AdtofDrumTranscriber, AdtofPeakConfig, BassTranscriber, DroneV2KeyDetector, DrumTranscriber,
+    KeyDetector, MdxConfig, MdxNet2StemSeparator, StemSeparator, write_bass_midi, write_drums_midi,
+};
 use loopforge_inference::{ProviderPreference, ensure_ort_initialized, probe_runtime};
-use loopforge_models::{ModelId, ModelStore, all_model_specs};
+use loopforge_models::{ModelId, ModelStatus, ModelStore, all_model_specs};
 
 /// Embedded `drone-v2.onnx` (MIT, 462,056 bytes), verified via SHA-256 on extraction.
 pub const BUNDLED_DRONE_V2_BYTES: &[u8] = include_bytes!("../../../assets/models/drone-v2.onnx");
@@ -16,32 +19,36 @@ pub fn ensure_bundled_models(store: &ModelStore) {
     }
 }
 
-/// Dispatch CLI flags when invoked headlessly. Returns `Some(exit_code)` if a CLI command ran,
-/// or `None` to launch the interactive desktop GUI.
+/// Entry point for the dedicated `loopforge-cli` console binary.
+pub fn run_cli(args: &[String]) -> i32 {
+    if args.is_empty() {
+        print_help();
+        return 0;
+    }
+    try_run_cli(args).unwrap_or(0)
+}
+
+/// Dispatch CLI flags. Returns `Some(exit_code)` when a CLI subcommand ran.
 pub fn try_run_cli(args: &[String]) -> Option<i32> {
     if args.is_empty() {
         return None;
     }
     let res = match args[0].as_str() {
+        "--version" | "-V" => {
+            println!("loopforge {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         "--probe-runtime" => cmd_probe_runtime(),
         "--list-models" => cmd_list_models(),
         "--list-processes" => cmd_list_processes(),
         "--import-model" => cmd_import_model(&args[1..]),
         "--export-wav" => cmd_export_wav(&args[1..]),
         "--detect-key" => cmd_detect_key(&args[1..]),
+        "--separate-stems" => cmd_separate_stems(&args[1..]),
+        "--transcribe-drums" => cmd_transcribe_drums(&args[1..]),
         "--transcribe-bass" => cmd_transcribe_bass(&args[1..]),
         "--help" | "-h" => {
-            println!(
-                "Loopforge CLI commands:\n  \
-                 (no args)                                 Launch desktop GUI\n  \
-                 --probe-runtime                           Print ONNX Runtime & model store status (JSON)\n  \
-                 --list-models                             List models and SHA-256 status (JSON)\n  \
-                 --list-processes                          List capturable Windows processes (JSON)\n  \
-                 --import-model <id> <file>                Verify SHA-256 and import local model file\n  \
-                 --export-wav <input> <output.wav> [--rate <hz>]\n  \
-                 --detect-key <input>                      Run drone-v2 key detection (JSON)\n  \
-                 --transcribe-bass <input> <output.mid> [--bpm <f32>]"
-            );
+            print_help();
             Ok(())
         }
         other => Err(format!(
@@ -58,11 +65,29 @@ pub fn try_run_cli(args: &[String]) -> Option<i32> {
     }
 }
 
+fn print_help() {
+    println!(
+        "Loopforge CLI v{}\n  \
+         --version                                        Print version\n  \
+         --probe-runtime                                  Print ONNX Runtime & model store status (JSON)\n  \
+         --list-models                                    List models and SHA-256 status (JSON)\n  \
+         --list-processes                                 List capturable Windows processes (JSON)\n  \
+         --import-model <id> <file>                       Verify SHA-256 and import local model file\n  \
+         --export-wav <input> <output.wav> [--rate <hz>]  Decode, optionally resample, export WAV\n  \
+         --detect-key <input>                             Run drone-v2 key detection (JSON)\n  \
+         --separate-stems <input> <out_dir>               Run MDX-Net 2-stem separation to WAV\n  \
+         --transcribe-drums <input> <out.mid> [--bpm <f>] Run ADTOF drum MIDI transcription\n  \
+         --transcribe-bass <input> <out.mid> [--bpm <f>]  Run pure-Rust pYIN+Viterbi bass MIDI",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
 fn cmd_probe_runtime() -> Result<(), String> {
     let store = ModelStore::default_store().map_err(|e| e.to_string())?;
     ensure_bundled_models(&store);
     let probe = probe_runtime(None, Some(store.root()));
     let payload = serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
         "models_dir": store.root(),
         "runtime": probe,
     });
@@ -174,24 +199,87 @@ fn cmd_detect_key(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_separate_stems(args: &[String]) -> Result<(), String> {
+    if args.len() != 2 {
+        return Err("usage: --separate-stems <input> <out_dir>".to_string());
+    }
+    let input = PathBuf::from(&args[0]);
+    let out_dir = PathBuf::from(&args[1]);
+    let store = ModelStore::default_store().map_err(|e| e.to_string())?;
+    let ModelStatus::Ready { path, .. } = store.status(ModelId::MdxNet2Stem) else {
+        return Err(
+            "UVR-MDX-NET-Inst_HQ_3.onnx is not installed or failed verification. Import or download it first via the Model Manager or --import-model mdx-net-2stem <file>."
+                .to_string(),
+        );
+    };
+    ensure_ort_initialized(None, Some(store.root())).map_err(|e| e.to_string())?;
+
+    let audio = decode_file(&input).map_err(|e| e.to_string())?;
+    let mut sep =
+        MdxNet2StemSeparator::load(&path, MdxConfig::default(), ProviderPreference::Auto, 2)
+            .map_err(|e| e.to_string())?;
+    let stems = sep.separate(&audio).map_err(|e| e.to_string())?;
+
+    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let stem_base = input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("loopforge");
+    let v_path = out_dir.join(format!("{stem_base}_vocals.wav"));
+    let i_path = out_dir.join(format!("{stem_base}_instrumental.wav"));
+    write_wav_f32(&v_path, &stems.vocals).map_err(|e| e.to_string())?;
+    write_wav_f32(&i_path, &stems.instrumental).map_err(|e| e.to_string())?;
+    println!(
+        "Exported stems:\n  {}\n  {}",
+        v_path.display(),
+        i_path.display()
+    );
+    Ok(())
+}
+
+fn cmd_transcribe_drums(args: &[String]) -> Result<(), String> {
+    if args.len() < 2 {
+        return Err("usage: --transcribe-drums <input> <output.mid> [--bpm <f32>]".to_string());
+    }
+    let input = PathBuf::from(&args[0]);
+    let output = PathBuf::from(&args[1]);
+    let bpm = parse_bpm(&args[2..])?;
+
+    let store = ModelStore::default_store().map_err(|e| e.to_string())?;
+    let ModelStatus::Ready { path, .. } = store.status(ModelId::AdtofDrums) else {
+        return Err(
+            "adtof_frame_rnn.onnx (CC BY-NC-SA 4.0) is not installed or failed verification. Import or download it first via the Model Manager or --import-model adtof-drums <file>."
+                .to_string(),
+        );
+    };
+    ensure_ort_initialized(None, Some(store.root())).map_err(|e| e.to_string())?;
+
+    let audio = decode_file(&input).map_err(|e| e.to_string())?;
+    let mut transcriber = AdtofDrumTranscriber::load(
+        &path,
+        AdtofPeakConfig::default(),
+        ProviderPreference::Auto,
+        2,
+    )
+    .map_err(|e| e.to_string())?;
+    let hits = transcriber.transcribe(&audio).map_err(|e| e.to_string())?;
+    write_drums_midi(&hits, bpm, &output).map_err(|e| e.to_string())?;
+    println!(
+        "Exported drums MIDI: {} ({} hits at {} BPM)",
+        output.display(),
+        hits.len(),
+        bpm
+    );
+    Ok(())
+}
+
 fn cmd_transcribe_bass(args: &[String]) -> Result<(), String> {
     if args.len() < 2 {
         return Err("usage: --transcribe-bass <input> <output.mid> [--bpm <f32>]".to_string());
     }
     let input = PathBuf::from(&args[0]);
     let output = PathBuf::from(&args[1]);
-    let mut bpm = 120.0_f32;
-    let mut i = 2;
-    while i < args.len() {
-        if args[i] == "--bpm" && i + 1 < args.len() {
-            bpm = args[i + 1]
-                .parse::<f32>()
-                .map_err(|_| "invalid --bpm value".to_string())?;
-            i += 2;
-        } else {
-            return Err(format!("unexpected argument '{}'", args[i]));
-        }
-    }
+    let bpm = parse_bpm(&args[2..])?;
 
     let audio = decode_file(&input).map_err(|e| e.to_string())?;
     let notes = BassTranscriber::default()
@@ -205,4 +293,20 @@ fn cmd_transcribe_bass(args: &[String]) -> Result<(), String> {
         bpm
     );
     Ok(())
+}
+
+fn parse_bpm(args: &[String]) -> Result<f32, String> {
+    let mut bpm = 120.0_f32;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--bpm" && i + 1 < args.len() {
+            bpm = args[i + 1]
+                .parse::<f32>()
+                .map_err(|_| "invalid --bpm value".to_string())?;
+            i += 2;
+        } else {
+            return Err(format!("unexpected argument '{}'", args[i]));
+        }
+    }
+    Ok(bpm)
 }

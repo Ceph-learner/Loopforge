@@ -6,8 +6,9 @@ use loopforge_audio::AudioBuffer;
 use loopforge_dsp::{
     AdtofPeakConfig, BassTranscriber, DRONE_BINS_PER_OCT, DRONE_FMIN_HZ, DRONE_N_CORE,
     DRONE_N_TOTAL, DRONE_SR, DroneCqtExtractor, DroneV2KeyDetector, DrumClass, DspError,
-    KeyDetector, Mode, MusicalKey, SheetSage2UpgradeDescriptor, Tonic, chunked_overlap_add,
-    istft_stereo, pick_drum_peaks, stft_stereo, write_bass_midi, write_drums_midi,
+    KeyDetector, MdxConfig, Mode, MusicalKey, SheetSage2UpgradeDescriptor, Tonic,
+    chunked_overlap_add, derive_residual_stems, istft_stereo, mdx_istft_chunk, mdx_stft_chunk,
+    pick_drum_peaks, stft_stereo, write_bass_midi, write_drums_midi,
 };
 use loopforge_inference::{ProviderPreference, ensure_ort_initialized};
 use midly::{MidiMessage, Smf, TrackEventKind};
@@ -243,4 +244,62 @@ fn real_drone_v2_end_to_end_key_detection_on_harmonic_progression() {
     );
     assert_eq!(result.top_candidates.len(), 3);
     assert!(result.confidence.is_finite() && result.confidence > 0.0 && result.confidence <= 1.0);
+}
+
+#[test]
+fn mdx_centered_stft_istft_roundtrip_and_residual_sum_to_mix() {
+    let cfg = MdxConfig {
+        sample_rate: 44_100,
+        n_fft: 512,
+        hop_length: 128,
+        dim_f: 257,
+        dim_t: 32,
+        compensate: 1.0,
+        overlap_ratio: 0.25,
+        primary_is_instrumental: true,
+    };
+    let n = cfg.chunk_frames();
+    let left: Vec<f32> = (0..n)
+        .map(|i| (TAU * 440.0 * i as f32 / cfg.sample_rate as f32).sin() * 0.4)
+        .collect();
+    let right: Vec<f32> = (0..n)
+        .map(|i| (TAU * 660.0 * i as f32 / cfg.sample_rate as f32).sin() * 0.3)
+        .collect();
+
+    let spec = mdx_stft_chunk(&left, &right, &cfg).unwrap();
+    assert_eq!(spec.shape(), &[1, 4, cfg.dim_f, cfg.dim_t]);
+
+    let (rec_l, rec_r) = mdx_istft_chunk(&spec, &cfg).unwrap();
+    assert_eq!(rec_l.len(), n);
+    assert_eq!(rec_r.len(), n);
+    let max_err_l = left
+        .iter()
+        .zip(&rec_l)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    let max_err_r = right
+        .iter()
+        .zip(&rec_r)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(max_err_l < 1e-4, "left mdx roundtrip error: {max_err_l}");
+    assert!(max_err_r < 1e-4, "right mdx roundtrip error: {max_err_r}");
+
+    let mix = AudioBuffer::from_planar(&[left.clone(), right.clone()], cfg.sample_rate);
+    let inst = AudioBuffer::new(
+        mix.samples.iter().map(|s| s * 0.7).collect(),
+        cfg.sample_rate,
+        2,
+    );
+    let stems = derive_residual_stems(&mix, &inst, 1.0, true);
+    let max_sum_err = mix
+        .samples
+        .iter()
+        .zip(stems.vocals.samples.iter().zip(&stems.instrumental.samples))
+        .map(|(m, (v, i))| (m - (v + i)).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_sum_err < 1e-6,
+        "vocals + instrumental != mix: {max_sum_err}"
+    );
 }

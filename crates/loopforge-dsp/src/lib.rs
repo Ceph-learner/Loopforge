@@ -28,5 +28,5 @@ pub use key_detect::{
 };
 pub use separation::{
     MdxConfig, MdxNet2StemSeparator, SeparatedStems, StemSeparator, chunked_overlap_add,
-    istft_stereo, stft_stereo,
+    derive_residual_stems, istft_stereo, mdx_istft_chunk, mdx_stft_chunk, stft_stereo,
 };

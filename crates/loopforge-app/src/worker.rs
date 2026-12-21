@@ -4,8 +4,9 @@ use std::thread::{self, JoinHandle};
 
 use loopforge_audio::{AudioBuffer, decode_file};
 use loopforge_dsp::{
-    BassNote, BassTranscriber, DroneV2KeyDetector, KeyDetectionResult, KeyDetector,
-    KeyDetectorKind, SheetSage2UpgradeDescriptor,
+    AdtofDrumTranscriber, AdtofPeakConfig, BassNote, BassTranscriber, DroneV2KeyDetector, DrumHit,
+    DrumTranscriber, KeyDetectionResult, KeyDetector, KeyDetectorKind, MdxConfig,
+    MdxNet2StemSeparator, SeparatedStems, SheetSage2UpgradeDescriptor, StemSeparator,
 };
 use loopforge_inference::{ProviderPreference, ensure_ort_initialized};
 use loopforge_models::{DownloadProgress, ModelId, ModelStatus, ModelStore, model_spec};
@@ -17,6 +18,8 @@ pub enum WorkerJob {
         audio: AudioBuffer,
         kind: KeyDetectorKind,
     },
+    SeparateStems(AudioBuffer),
+    TranscribeDrums(AudioBuffer),
     TranscribeBass(AudioBuffer),
     DownloadModel {
         id: ModelId,
@@ -36,6 +39,8 @@ pub enum WorkerEvent {
         audio: AudioBuffer,
     },
     KeyDetected(KeyDetectionResult),
+    StemsSeparated(SeparatedStems),
+    DrumsTranscribed(Vec<DrumHit>),
     BassTranscribed(Vec<BassNote>),
     DownloadProgress {
         id: ModelId,
@@ -78,7 +83,7 @@ impl AppWorker {
     pub fn submit(&self, job: WorkerJob) -> Result<(), String> {
         self.tx
             .try_send(job)
-            .map_err(|_| "Worker queue is busy; wait for the current task to finish.".to_string())
+            .map_err(|_| "后台任务队列繁忙，请等待当前任务完成 / Worker queue is busy.".to_string())
     }
 
     pub fn try_recv(&self) -> Option<WorkerEvent> {
@@ -100,8 +105,10 @@ impl Drop for AppWorker {
 }
 
 fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSender<WorkerEvent>) {
-    // Keep the loaded drone-v2 detector confined to this single thread.
+    // Keep loaded ONNX sessions strictly confined to this single worker thread.
     let mut cached_drone: Option<DroneV2KeyDetector> = None;
+    let mut cached_mdx: Option<MdxNet2StemSeparator> = None;
+    let mut cached_adtof: Option<AdtofDrumTranscriber> = None;
 
     while let Ok(job) = rx.recv() {
         match job {
@@ -117,7 +124,7 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                 }
                 Err(err) => {
                     let _ = tx.send(WorkerEvent::Error {
-                        title: "Audio import failed".to_string(),
+                        title: "音频导入失败 / Audio import failed".to_string(),
                         detail: err.to_string(),
                     });
                 }
@@ -127,7 +134,8 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                     let mut upgrade = SheetSage2UpgradeDescriptor;
                     if let Err(err) = upgrade.detect(&audio) {
                         let _ = tx.send(WorkerEvent::Error {
-                            title: "Key upgrade model not installed".to_string(),
+                            title: "可选调性大模型未安装 / Optional key model not installed"
+                                .to_string(),
                             detail: err.to_string(),
                         });
                     }
@@ -136,7 +144,7 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                     if cached_drone.is_none() {
                         if let Err(err) = ensure_ort_initialized(None, Some(store.root())) {
                             let _ = tx.send(WorkerEvent::Error {
-                                title: "ONNX Runtime unavailable".to_string(),
+                                title: "ONNX Runtime 不可用 / Runtime unavailable".to_string(),
                                 detail: err.to_string(),
                             });
                             continue;
@@ -146,7 +154,8 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                             Ok(det) => cached_drone = Some(det),
                             Err(err) => {
                                 let _ = tx.send(WorkerEvent::Error {
-                                    title: "Failed to load drone-v2 model".to_string(),
+                                    title: "加载 drone-v2 失败 / Failed to load drone-v2"
+                                        .to_string(),
                                     detail: err.to_string(),
                                 });
                                 continue;
@@ -160,7 +169,7 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                             }
                             Err(err) => {
                                 let _ = tx.send(WorkerEvent::Error {
-                                    title: "Key detection failed".to_string(),
+                                    title: "调性检测失败 / Key detection failed".to_string(),
                                     detail: err.to_string(),
                                 });
                             }
@@ -168,6 +177,100 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                     }
                 }
             },
+            WorkerJob::SeparateStems(audio) => {
+                if cached_mdx.is_none() {
+                    let ModelStatus::Ready { path, .. } = store.status(ModelId::MdxNet2Stem) else {
+                        let _ = tx.send(WorkerEvent::Error {
+                            title: "分轨模型未安装 / 2-stem model missing".to_string(),
+                            detail: "请先打开“模型管理”，下载或手动导入已校验的 UVR-MDX-NET-Inst_HQ_3.onnx。 / Open Model Manager to download or import UVR-MDX-NET-Inst_HQ_3.onnx."
+                                .to_string(),
+                        });
+                        continue;
+                    };
+                    if let Err(err) = ensure_ort_initialized(None, Some(store.root())) {
+                        let _ = tx.send(WorkerEvent::Error {
+                            title: "ONNX Runtime 不可用 / Runtime unavailable".to_string(),
+                            detail: err.to_string(),
+                        });
+                        continue;
+                    }
+                    match MdxNet2StemSeparator::load(
+                        &path,
+                        MdxConfig::default(),
+                        ProviderPreference::Auto,
+                        2,
+                    ) {
+                        Ok(sep) => cached_mdx = Some(sep),
+                        Err(err) => {
+                            let _ = tx.send(WorkerEvent::Error {
+                                title: "加载 MDX-Net 模型失败 / Failed to load MDX-Net".to_string(),
+                                detail: err.to_string(),
+                            });
+                            continue;
+                        }
+                    }
+                }
+                if let Some(sep) = cached_mdx.as_mut() {
+                    match sep.separate(&audio) {
+                        Ok(stems) => {
+                            let _ = tx.send(WorkerEvent::StemsSeparated(stems));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(WorkerEvent::Error {
+                                title: "分轨处理失败 / Separation failed".to_string(),
+                                detail: err.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
+            WorkerJob::TranscribeDrums(audio) => {
+                if cached_adtof.is_none() {
+                    let ModelStatus::Ready { path, .. } = store.status(ModelId::AdtofDrums) else {
+                        let _ = tx.send(WorkerEvent::Error {
+                            title: "鼓组转录模型未安装 / Drum model missing".to_string(),
+                            detail: "请先打开“模型管理”，下载或手动导入 adtof_frame_rnn.onnx（CC BY-NC-SA 4.0，仅限非商用）。 / Open Model Manager to install adtof_frame_rnn.onnx."
+                                .to_string(),
+                        });
+                        continue;
+                    };
+                    if let Err(err) = ensure_ort_initialized(None, Some(store.root())) {
+                        let _ = tx.send(WorkerEvent::Error {
+                            title: "ONNX Runtime 不可用 / Runtime unavailable".to_string(),
+                            detail: err.to_string(),
+                        });
+                        continue;
+                    }
+                    match AdtofDrumTranscriber::load(
+                        &path,
+                        AdtofPeakConfig::default(),
+                        ProviderPreference::Auto,
+                        2,
+                    ) {
+                        Ok(tr) => cached_adtof = Some(tr),
+                        Err(err) => {
+                            let _ = tx.send(WorkerEvent::Error {
+                                title: "加载 ADTOF 模型失败 / Failed to load ADTOF".to_string(),
+                                detail: err.to_string(),
+                            });
+                            continue;
+                        }
+                    }
+                }
+                if let Some(tr) = cached_adtof.as_mut() {
+                    match tr.transcribe(&audio) {
+                        Ok(hits) => {
+                            let _ = tx.send(WorkerEvent::DrumsTranscribed(hits));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(WorkerEvent::Error {
+                                title: "鼓组转写失败 / Drum transcription failed".to_string(),
+                                detail: err.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
             WorkerJob::TranscribeBass(audio) => match BassTranscriber::default().transcribe(&audio)
             {
                 Ok(notes) => {
@@ -175,7 +278,7 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                 }
                 Err(err) => {
                     let _ = tx.send(WorkerEvent::Error {
-                        title: "Bass transcription failed".to_string(),
+                        title: "贝斯转写失败 / Bass transcription failed".to_string(),
                         detail: err.to_string(),
                     });
                 }
@@ -184,8 +287,9 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                 store.set_offline_mode(offline_mode);
                 let Some(url) = model_spec(id).default_urls.first().copied() else {
                     let _ = tx.send(WorkerEvent::Error {
-                        title: "Automatic download unavailable".to_string(),
-                        detail: "No verified URL is pinned for this model slot yet. Use Import Local File once you have a verified checkpoint.".to_string(),
+                        title: "暂无自动下载地址 / Automatic download unavailable".to_string(),
+                        detail: "该模型槽位暂未固定下载链接，请使用“手动导入本地文件”。"
+                            .to_string(),
                     });
                     continue;
                 };
@@ -194,6 +298,12 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                     let _ = tx_prog.send(WorkerEvent::DownloadProgress { id, progress });
                 }) {
                     Ok(_) => {
+                        invalidate_cached_model(
+                            id,
+                            &mut cached_drone,
+                            &mut cached_mdx,
+                            &mut cached_adtof,
+                        );
                         let _ = tx.send(WorkerEvent::ModelUpdated {
                             id,
                             status: store.status(id),
@@ -205,7 +315,7 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                             status: store.status(id),
                         });
                         let _ = tx.send(WorkerEvent::Error {
-                            title: "Model download failed".to_string(),
+                            title: "模型下载失败 / Model download failed".to_string(),
                             detail: err.to_string(),
                         });
                     }
@@ -213,6 +323,12 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
             }
             WorkerJob::ImportModel { id, src } => match store.import_local_file(id, &src) {
                 Ok(_) => {
+                    invalidate_cached_model(
+                        id,
+                        &mut cached_drone,
+                        &mut cached_mdx,
+                        &mut cached_adtof,
+                    );
                     let _ = tx.send(WorkerEvent::ModelUpdated {
                         id,
                         status: store.status(id),
@@ -220,11 +336,25 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                 }
                 Err(err) => {
                     let _ = tx.send(WorkerEvent::Error {
-                        title: "Model import rejected".to_string(),
+                        title: "模型导入被拒绝 / Model import rejected".to_string(),
                         detail: err.to_string(),
                     });
                 }
             },
         }
+    }
+}
+
+fn invalidate_cached_model(
+    id: ModelId,
+    drone: &mut Option<DroneV2KeyDetector>,
+    mdx: &mut Option<MdxNet2StemSeparator>,
+    adtof: &mut Option<AdtofDrumTranscriber>,
+) {
+    match id {
+        ModelId::DroneV2Key => *drone = None,
+        ModelId::MdxNet2Stem => *mdx = None,
+        ModelId::AdtofDrums => *adtof = None,
+        ModelId::SheetSage2RefinedKey => {}
     }
 }

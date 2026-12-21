@@ -64,8 +64,8 @@ jobs:
       - name: Headless CLI smoke checks
         shell: bash
         run: |
-          cargo run -p loopforge-app -- --probe-runtime
-          cargo run -p loopforge-app -- --list-models
+          cargo run -p loopforge-app --bin loopforge-cli -- --probe-runtime
+          cargo run -p loopforge-app --bin loopforge-cli -- --list-models
           python3 - <<'PY'
           import math, struct, wave
           sr = 22050
@@ -87,7 +87,7 @@ jobs:
                       frames += struct.pack("<h", int(max(-1.0, min(1.0, s)) * 32767))
               wf.writeframes(frames)
           PY
-          cargo run -p loopforge-app -- --detect-key ci_smoke.wav
+          cargo run -p loopforge-app --bin loopforge-cli -- --detect-key ci_smoke.wav
           rm -f ci_smoke.wav
 
   test-windows:
@@ -115,9 +115,9 @@ jobs:
       - name: Headless CLI smoke checks
         shell: pwsh
         run: |
-          cargo run -p loopforge-app -- --probe-runtime
-          cargo run -p loopforge-app -- --list-models
-          cargo run -p loopforge-app -- --list-processes | Out-Null
+          cargo run -p loopforge-app --bin loopforge-cli -- --probe-runtime
+          cargo run -p loopforge-app --bin loopforge-cli -- --list-models
+          cargo run -p loopforge-app --bin loopforge-cli -- --list-processes | Out-Null
 
   cargo-deny:
     runs-on: ubuntu-24.04

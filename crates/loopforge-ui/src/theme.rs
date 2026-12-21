@@ -190,3 +190,41 @@ pub fn apply_theme(ctx: &Context, mode: ThemeMode) {
     ctx.set_theme(egui_theme);
     ctx.set_style_of(egui_theme, style);
 }
+
+/// Register the first available system CJK font as a fallback for proportional and monospace text.
+/// Safe no-op on minimal headless environments without system CJK fonts.
+pub fn load_system_cjk_fonts(ctx: &Context) {
+    let candidates: &[&str] = &[
+        // Windows
+        r"C:\Windows\Fonts\msyh.ttc",
+        r"C:\Windows\Fonts\msyh.ttf",
+        r"C:\Windows\Fonts\simhei.ttf",
+        r"C:\Windows\Fonts\YuGothM.ttc",
+        // Linux
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+    ];
+
+    let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) else {
+        return;
+    };
+
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "loopforge_cjk".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+    );
+    fonts
+        .families
+        .entry(egui::FontFamily::Proportional)
+        .or_default()
+        .push("loopforge_cjk".to_owned());
+    fonts
+        .families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .push("loopforge_cjk".to_owned());
+    ctx.set_fonts(fonts);
+}

@@ -2,6 +2,7 @@ use egui::{Align, Context, CornerRadius, Layout, ProgressBar, RichText, ScrollAr
 use loopforge_dsp::KeyDetectorKind;
 use loopforge_models::ModelStatus;
 
+use crate::i18n::{UiText, text_for};
 use crate::icons::Icon;
 use crate::state::{LoopforgeUiState, SourceMode, UiCommand};
 use crate::theme::{DesignTokens, ThemeMode, apply_theme};
@@ -19,6 +20,7 @@ pub fn render_root(ui: &mut Ui, state: &mut LoopforgeUiState) -> Vec<UiCommand> 
     }
 
     let t = DesignTokens::for_mode(state.theme);
+    let tx = text_for(state.language);
     let mut cmds = Vec::new();
 
     egui::Panel::top("loopforge_topbar")
@@ -29,7 +31,7 @@ pub fn render_root(ui: &mut Ui, state: &mut LoopforgeUiState) -> Vec<UiCommand> 
                 .stroke(egui::Stroke::new(1.0, t.border))
                 .inner_margin(egui::Margin::symmetric(16, 8)),
         )
-        .show(ui, |ui| render_top_bar(ui, &t, state, &mut cmds));
+        .show(ui, |ui| render_top_bar(ui, &t, &tx, state, &mut cmds));
 
     egui::Panel::bottom("loopforge_statusbar")
         .exact_size(28.0)
@@ -39,7 +41,7 @@ pub fn render_root(ui: &mut Ui, state: &mut LoopforgeUiState) -> Vec<UiCommand> 
                 .stroke(egui::Stroke::new(1.0, t.border))
                 .inner_margin(egui::Margin::symmetric(16, 4)),
         )
-        .show(ui, |ui| render_status_bar(ui, &t, state));
+        .show(ui, |ui| render_status_bar(ui, &t, &tx, state));
 
     egui::CentralPanel::default()
         .frame(
@@ -58,25 +60,25 @@ pub fn render_root(ui: &mut Ui, state: &mut LoopforgeUiState) -> Vec<UiCommand> 
                     ui.add_space(t.space_sm);
                 }
 
-                render_source_controls(ui, &t, state, &mut cmds);
+                render_source_controls(ui, &t, &tx, state, &mut cmds);
                 ui.add_space(t.space_md);
 
                 ui.columns(2, |cols| {
-                    render_waveform_card(&mut cols[0], &t, state, &mut cmds);
-                    render_key_card(&mut cols[1], &t, state, &mut cmds);
+                    render_waveform_card(&mut cols[0], &t, &tx, state, &mut cmds);
+                    render_key_card(&mut cols[1], &t, &tx, state, &mut cmds);
                 });
 
                 ui.add_space(t.space_md);
 
                 ui.columns(2, |cols| {
-                    render_stems_card(&mut cols[0], &t, state, &mut cmds);
-                    render_midi_card(&mut cols[1], &t, state, &mut cmds);
+                    render_stems_card(&mut cols[0], &t, &tx, state, &mut cmds);
+                    render_midi_card(&mut cols[1], &t, &tx, state, &mut cmds);
                 });
             });
         });
 
     if state.show_model_manager {
-        render_model_manager_modal(&ctx, &t, state, &mut cmds);
+        render_model_manager_modal(&ctx, &t, &tx, state, &mut cmds);
     }
 
     cmds
@@ -85,6 +87,7 @@ pub fn render_root(ui: &mut Ui, state: &mut LoopforgeUiState) -> Vec<UiCommand> 
 fn render_top_bar(
     ui: &mut Ui,
     t: &DesignTokens,
+    tx: &UiText,
     state: &mut LoopforgeUiState,
     cmds: &mut Vec<UiCommand>,
 ) {
@@ -96,7 +99,7 @@ fn render_top_bar(
                 .strong(),
         );
         ui.add_space(6.0);
-        status_pill(ui, t, "Practice Audio Studio", t.text_muted, t.bg_elevated);
+        status_pill(ui, t, tx.app_subtitle, t.text_muted, t.bg_elevated);
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let theme_icon = match state.theme {
@@ -105,20 +108,27 @@ fn render_top_bar(
             };
             if ui
                 .add(egui::Button::image(theme_icon.image(16.0, t.text_primary)).frame(false))
-                .on_hover_text("Toggle Dark / Light theme")
+                .on_hover_text(tx.toggle_theme_tip)
                 .clicked()
             {
                 cmds.push(UiCommand::ToggleTheme);
             }
 
-            if secondary_button(ui, t, "Models", true).clicked() {
+            if secondary_button(ui, t, state.language.toggle_label(), true)
+                .on_hover_text(tx.toggle_lang_tip)
+                .clicked()
+            {
+                cmds.push(UiCommand::ToggleLanguage);
+            }
+
+            if secondary_button(ui, t, tx.models_btn, true).clicked() {
                 state.show_model_manager = !state.show_model_manager;
             }
 
             let offline_label = if state.offline_mode {
-                "Offline: ON"
+                tx.offline_on
             } else {
-                "Offline: OFF"
+                tx.offline_off
             };
             let offline_fg = if state.offline_mode {
                 t.warn
@@ -133,13 +143,7 @@ fn render_top_bar(
                         if state.offline_mode { t.warn } else { t.border },
                     ))
                     .corner_radius(CornerRadius::same(t.radius_sm));
-            if ui
-                .add(offline_btn)
-                .on_hover_text(
-                    "Block all outbound model downloads while keeping local import active",
-                )
-                .clicked()
-            {
+            if ui.add(offline_btn).on_hover_text(tx.offline_tip).clicked() {
                 cmds.push(UiCommand::ToggleOfflineMode);
             }
         });
@@ -149,39 +153,40 @@ fn render_top_bar(
 fn render_source_controls(
     ui: &mut Ui,
     t: &DesignTokens,
+    tx: &UiText,
     state: &mut LoopforgeUiState,
     cmds: &mut Vec<UiCommand>,
 ) {
     card_frame(t).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("Source").color(t.text_muted).strong());
+            ui.label(RichText::new(tx.source_label).color(t.text_muted).strong());
             egui::ComboBox::from_id_salt("source_mode_combo")
                 .selected_text(match state.source_mode {
-                    SourceMode::OfflineFile => "Local Audio File",
-                    SourceMode::SystemDefaultLoopback => "Windows Default Loopback",
-                    SourceMode::ProcessLoopback => "Windows Process Loopback",
-                    SourceMode::SimulatedTestTone => "Simulated Sine Tone",
+                    SourceMode::OfflineFile => tx.src_offline_file,
+                    SourceMode::SystemDefaultLoopback => tx.src_default_loopback,
+                    SourceMode::ProcessLoopback => tx.src_process_loopback,
+                    SourceMode::SimulatedTestTone => tx.src_simulated,
                 })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(
                         &mut state.source_mode,
                         SourceMode::OfflineFile,
-                        "Local Audio File",
+                        tx.src_offline_file,
                     );
                     ui.selectable_value(
                         &mut state.source_mode,
                         SourceMode::SystemDefaultLoopback,
-                        "Windows Default Loopback",
+                        tx.src_default_loopback,
                     );
                     ui.selectable_value(
                         &mut state.source_mode,
                         SourceMode::ProcessLoopback,
-                        "Windows Process Loopback",
+                        tx.src_process_loopback,
                     );
                     ui.selectable_value(
                         &mut state.source_mode,
                         SourceMode::SimulatedTestTone,
-                        "Simulated Sine Tone",
+                        tx.src_simulated,
                     );
                 });
 
@@ -190,7 +195,7 @@ fn render_source_controls(
                     .selected_pid
                     .and_then(|pid| state.processes.iter().find(|p| p.pid == pid))
                     .map(|p| format!("{} ({})", p.name, p.pid))
-                    .unwrap_or_else(|| "Select process...".to_string());
+                    .unwrap_or_else(|| tx.select_process.to_string());
                 egui::ComboBox::from_id_salt("proc_combo")
                     .selected_text(selected_text)
                     .show_ui(ui, |ui| {
@@ -207,7 +212,7 @@ fn render_source_controls(
                         egui::Button::image(Icon::RefreshCw.image(14.0, t.text_primary))
                             .frame(false),
                     )
-                    .on_hover_text("Refresh running processes")
+                    .on_hover_text(tx.refresh_process_tip)
                     .clicked()
                 {
                     cmds.push(UiCommand::RefreshProcesses);
@@ -218,13 +223,8 @@ fn render_source_controls(
                 let busy = state.busy_label.is_some();
                 match state.source_mode {
                     SourceMode::OfflineFile => {
-                        if primary_button(
-                            ui,
-                            t,
-                            "Import Audio File...",
-                            !busy && !state.is_capturing,
-                        )
-                        .clicked()
+                        if primary_button(ui, t, tx.import_audio_btn, !busy && !state.is_capturing)
+                            .clicked()
                         {
                             cmds.push(UiCommand::OpenAudioFile);
                         }
@@ -232,7 +232,7 @@ fn render_source_controls(
                     _ => {
                         if state.is_capturing {
                             let stop_btn = egui::Button::new(
-                                RichText::new("Stop Capture")
+                                RichText::new(tx.stop_capture_btn)
                                     .color(egui::Color32::WHITE)
                                     .strong(),
                             )
@@ -241,7 +241,7 @@ fn render_source_controls(
                             if ui.add(stop_btn).clicked() {
                                 cmds.push(UiCommand::StopCapture);
                             }
-                        } else if primary_button(ui, t, "Start Capture", !busy).clicked() {
+                        } else if primary_button(ui, t, tx.start_capture_btn, !busy).clicked() {
                             cmds.push(UiCommand::StartCapture);
                         }
                     }
@@ -254,20 +254,21 @@ fn render_source_controls(
 fn render_waveform_card(
     ui: &mut Ui,
     t: &DesignTokens,
+    tx: &UiText,
     state: &LoopforgeUiState,
     cmds: &mut Vec<UiCommand>,
 ) {
     card_frame(t).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Audio & Waveform")
+                RichText::new(tx.waveform_title)
                     .size(16.0)
                     .color(t.text_strong)
                     .strong(),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let can_export = state.audio_label.is_some() && !state.is_capturing;
-                if secondary_button(ui, t, "Export WAV", can_export).clicked() {
+                if secondary_button(ui, t, tx.export_wav_btn, can_export).clicked() {
                     cmds.push(UiCommand::ExportRawWav);
                 }
             });
@@ -281,52 +282,62 @@ fn render_waveform_card(
                     state.duration_secs
                 )
             }
-            _ => "No audio loaded yet (WAV, MP3, FLAC, OGG, AAC supported; WMA unsupported)"
-                .to_string(),
+            _ => tx.no_audio_meta.to_string(),
         };
         ui.label(RichText::new(meta).size(12.0).color(t.text_muted));
         ui.add_space(t.space_sm);
-        waveform_view(
-            ui,
-            t,
-            &state.waveform_peaks,
-            state.live_peak,
-            state.is_capturing,
-        );
+        let hint = if state.is_capturing {
+            tx.capturing_hint
+        } else {
+            tx.waveform_empty_hint
+        };
+        waveform_view(ui, t, &state.waveform_peaks, state.live_peak, hint);
     });
 }
 
 fn render_key_card(
     ui: &mut Ui,
     t: &DesignTokens,
+    tx: &UiText,
     state: &mut LoopforgeUiState,
     cmds: &mut Vec<UiCommand>,
 ) {
     card_frame(t).show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Key & Tonic").size(16.0).color(t.text_strong).strong());
+            ui.label(
+                RichText::new(tx.key_title)
+                    .size(16.0)
+                    .color(t.text_strong)
+                    .strong(),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let can_run = state.audio_label.is_some() && !state.is_capturing && state.busy_label.is_none();
-                if secondary_button(ui, t, "Detect Key", can_run).clicked() {
+                let can_run = state.audio_label.is_some()
+                    && !state.is_capturing
+                    && state.busy_label.is_none();
+                if secondary_button(ui, t, tx.detect_key_btn, can_run).clicked() {
                     cmds.push(UiCommand::RunKeyDetection);
                 }
             });
         });
         ui.add_space(t.space_xs);
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Model").size(12.0).color(t.text_muted));
+            ui.label(RichText::new(tx.model_label).size(12.0).color(t.text_muted));
+            let selected_text = match state.key_detector_kind {
+                KeyDetectorKind::DroneV2 => tx.key_model_drone,
+                KeyDetectorKind::SheetSage2Refined => tx.key_model_sheetsage,
+            };
             egui::ComboBox::from_id_salt("key_model_combo")
-                .selected_text(state.key_detector_kind.display_name())
+                .selected_text(selected_text)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(
                         &mut state.key_detector_kind,
                         KeyDetectorKind::DroneV2,
-                        KeyDetectorKind::DroneV2.display_name(),
+                        tx.key_model_drone,
                     );
                     ui.selectable_value(
                         &mut state.key_detector_kind,
                         KeyDetectorKind::SheetSage2Refined,
-                        KeyDetectorKind::SheetSage2Refined.display_name(),
+                        tx.key_model_sheetsage,
                     );
                 });
         });
@@ -349,16 +360,24 @@ fn render_key_card(
                             .strong(),
                     );
                     ui.label(
-                        RichText::new(format!("Relative: {}", res.primary.relative().display_name()))
-                            .size(12.0)
-                            .color(t.text_muted),
+                        RichText::new(format!(
+                            "{}: {}",
+                            tx.relative_label,
+                            res.primary.relative().display_name()
+                        ))
+                        .size(12.0)
+                        .color(t.text_muted),
                     );
                 });
             });
             ui.add_space(t.space_xs);
             ui.add(
-                ProgressBar::new(res.confidence.clamp(0.0, 1.0))
-                    .text(format!("Score {:.1}%  •  {:.0} ms", res.confidence * 100.0, res.elapsed_ms)),
+                ProgressBar::new(res.confidence.clamp(0.0, 1.0)).text(format!(
+                    "{} {:.1}%  •  {:.0} ms",
+                    tx.confidence_prefix,
+                    res.confidence * 100.0,
+                    res.elapsed_ms
+                )),
             );
             ui.add_space(t.space_xs);
             ui.horizontal_wrapped(|ui| {
@@ -373,14 +392,9 @@ fn render_key_card(
                 }
             });
         } else {
+            ui.label(RichText::new("—").size(28.0).color(t.text_muted).strong());
             ui.label(
-                RichText::new("—")
-                    .size(28.0)
-                    .color(t.text_muted)
-                    .strong(),
-            );
-            ui.label(
-                RichText::new("Load audio and click Detect Key to identify the tonic and relative major/minor.")
+                RichText::new(tx.key_empty_hint)
                     .size(12.0)
                     .color(t.text_muted),
             );
@@ -391,39 +405,39 @@ fn render_key_card(
 fn render_stems_card(
     ui: &mut Ui,
     t: &DesignTokens,
+    tx: &UiText,
     state: &mut LoopforgeUiState,
     cmds: &mut Vec<UiCommand>,
 ) {
     card_frame(t).show(ui, |ui| {
-        ui.label(
-            RichText::new("2-Stem Separation")
-                .size(16.0)
-                .color(t.text_strong)
-                .strong(),
-        );
-        ui.label(
-            RichText::new(
-                "6-second chunked MDX-Net ONNX pipeline (Vocals / Instrumental, WAV export only).",
-            )
-            .size(12.0)
-            .color(t.text_muted),
-        );
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(tx.stems_title)
+                    .size(16.0)
+                    .color(t.text_strong)
+                    .strong(),
+            );
+            if state.has_stems {
+                status_pill(ui, t, tx.stems_ready_badge, t.ok, t.ok.gamma_multiply(0.14));
+            }
+        });
+        ui.label(RichText::new(tx.stems_desc).size(12.0).color(t.text_muted));
         ui.add_space(t.space_sm);
         ui.horizontal(|ui| {
-            ui.checkbox(&mut state.export_vocals, "Vocals");
-            ui.checkbox(&mut state.export_instrumental, "Instrumental");
+            ui.checkbox(&mut state.export_vocals, tx.vocals_check);
+            ui.checkbox(&mut state.export_instrumental, tx.instrumental_check);
         });
         ui.add_space(t.space_sm);
         ui.horizontal(|ui| {
             let can_run =
                 state.audio_label.is_some() && !state.is_capturing && state.busy_label.is_none();
-            if secondary_button(ui, t, "Separate Stems", can_run).clicked() {
+            if secondary_button(ui, t, tx.separate_stems_btn, can_run).clicked() {
                 cmds.push(UiCommand::RunStemSeparation);
             }
             if secondary_button(
                 ui,
                 t,
-                "Export Selected WAV",
+                tx.export_selected_wav_btn,
                 state.has_stems && (state.export_vocals || state.export_instrumental),
             )
             .clicked()
@@ -437,13 +451,14 @@ fn render_stems_card(
 fn render_midi_card(
     ui: &mut Ui,
     t: &DesignTokens,
+    tx: &UiText,
     state: &mut LoopforgeUiState,
     cmds: &mut Vec<UiCommand>,
 ) {
     card_frame(t).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Drums & Bass MIDI")
+                RichText::new(tx.midi_title)
                     .size(16.0)
                     .color(t.text_strong)
                     .strong(),
@@ -454,48 +469,42 @@ fn render_midi_card(
                         .range(40.0..=240.0)
                         .suffix(" BPM"),
                 );
-                ui.label(RichText::new("Tempo").size(12.0).color(t.text_muted));
+                ui.label(RichText::new(tx.tempo_label).size(12.0).color(t.text_muted));
             });
         });
-        ui.label(
-            RichText::new(
-                "Drums: ADTOF 5-class (CC BY-NC-SA 4.0)  •  Bass: pure-Rust pYIN + Viterbi",
-            )
-            .size(12.0)
-            .color(t.text_muted),
-        );
+        ui.label(RichText::new(tx.midi_desc).size(12.0).color(t.text_muted));
         ui.add_space(t.space_sm);
         let can_run =
             state.audio_label.is_some() && !state.is_capturing && state.busy_label.is_none();
         ui.horizontal(|ui| {
-            if secondary_button(ui, t, "Transcribe Drums", can_run).clicked() {
+            if secondary_button(ui, t, tx.transcribe_drums_btn, can_run).clicked() {
                 cmds.push(UiCommand::RunDrumTranscription);
             }
-            if secondary_button(ui, t, "Export Drums .mid", state.drum_hit_count.is_some())
+            if secondary_button(ui, t, tx.export_drums_btn, state.drum_hit_count.is_some())
                 .clicked()
             {
                 cmds.push(UiCommand::ExportDrumsMidi);
             }
             if let Some(count) = state.drum_hit_count {
                 ui.label(
-                    RichText::new(format!("{count} hits"))
+                    RichText::new(format!("{count} {}", tx.hits_unit))
                         .size(12.0)
                         .color(t.text_muted),
                 );
             }
         });
         ui.horizontal(|ui| {
-            if secondary_button(ui, t, "Transcribe Bass", can_run).clicked() {
+            if secondary_button(ui, t, tx.transcribe_bass_btn, can_run).clicked() {
                 cmds.push(UiCommand::RunBassTranscription);
             }
-            if secondary_button(ui, t, "Export Bass .mid", state.bass_note_count.is_some())
+            if secondary_button(ui, t, tx.export_bass_btn, state.bass_note_count.is_some())
                 .clicked()
             {
                 cmds.push(UiCommand::ExportBassMidi);
             }
             if let Some(count) = state.bass_note_count {
                 ui.label(
-                    RichText::new(format!("{count} notes"))
+                    RichText::new(format!("{count} {}", tx.notes_unit))
                         .size(12.0)
                         .color(t.text_muted),
                 );
@@ -507,23 +516,28 @@ fn render_midi_card(
 fn render_model_manager_modal(
     ctx: &Context,
     t: &DesignTokens,
+    tx: &UiText,
     state: &mut LoopforgeUiState,
     cmds: &mut Vec<UiCommand>,
 ) {
     let mut open = state.show_model_manager;
-    Window::new("Model Manager")
+    Window::new(tx.modal_title)
         .open(&mut open)
         .resizable(true)
-        .default_width(680.0)
+        .default_width(700.0)
         .show(ctx, |ui| {
             ui.label(
-                RichText::new(format!("Fixed storage directory: {}", state.models_dir.display()))
-                    .monospace()
-                    .size(12.0)
-                    .color(t.text_muted),
+                RichText::new(format!(
+                    "{}{}",
+                    tx.modal_dir_prefix,
+                    state.models_dir.display()
+                ))
+                .monospace()
+                .size(12.0)
+                .color(t.text_muted),
             );
             ui.label(
-                RichText::new("All models are validated strictly by SHA-256 regardless of download source or manual file import.")
+                RichText::new(tx.modal_hash_note)
                     .size(12.0)
                     .color(t.text_muted),
             );
@@ -531,45 +545,66 @@ fn render_model_manager_modal(
 
             for row in &state.model_rows {
                 card_frame(t).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&row.display_name).color(t.text_strong).strong());
-                        let (lic_fg, lic_bg) = if row.commercial_use_allowed {
-                            (t.ok, t.ok.gamma_multiply(0.14))
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(&row.display_name)
+                                .color(t.text_strong)
+                                .strong(),
+                        );
+                        let (lic_fg, lic_bg, lic_tag) = if row.commercial_use_allowed {
+                            (
+                                t.ok,
+                                t.ok.gamma_multiply(0.14),
+                                format!("{} · {}", row.license_name, tx.lic_commercial_ok),
+                            )
                         } else {
-                            (t.warn, t.warn.gamma_multiply(0.14))
+                            (
+                                t.warn,
+                                t.warn.gamma_multiply(0.14),
+                                format!("{} · {}", row.license_name, tx.lic_non_commercial),
+                            )
                         };
-                        status_pill(ui, t, &row.license_name, lic_fg, lic_bg);
+                        status_pill(ui, t, &lic_tag, lic_fg, lic_bg);
                     });
                     ui.label(RichText::new(&row.role).size(12.0).color(t.text_muted));
                     let hash_text = row
                         .expected_sha256_prefix
                         .as_deref()
                         .map(|h| format!("SHA-256: {h}…"))
-                        .unwrap_or_else(|| "SHA-256: pending checkpoint pin".to_string());
-                    let status_text = match &row.status {
-                        ModelStatus::Ready { .. } => ("Verified Ready", t.ok),
-                        ModelStatus::PartialDownload { downloaded_bytes } => {
-                            let _ = downloaded_bytes;
-                            ("Partial (.part saved)", t.warn)
-                        }
-                        ModelStatus::Corrupted { .. } => ("Checksum Failed", t.danger),
-                        ModelStatus::NotInstalled => ("Not Installed", t.text_muted),
-                        ModelStatus::UnconfiguredSlot => ("Optional Slot", t.text_muted),
+                        .unwrap_or_else(|| tx.hash_pending.to_string());
+                    let status_meta = match &row.status {
+                        ModelStatus::Ready { .. } => (tx.status_ready, t.ok),
+                        ModelStatus::PartialDownload { .. } => (tx.status_partial, t.warn),
+                        ModelStatus::Corrupted { .. } => (tx.status_corrupted, t.danger),
+                        ModelStatus::NotInstalled => (tx.status_not_installed, t.text_muted),
+                        ModelStatus::UnconfiguredSlot => (tx.status_optional, t.text_muted),
                     };
-                    ui.horizontal(|ui| {
-                        status_pill(ui, t, status_text.0, status_text.1, status_text.1.gamma_multiply(0.14));
-                        ui.label(RichText::new(hash_text).monospace().size(11.0).color(t.text_muted));
+                    ui.horizontal_wrapped(|ui| {
+                        status_pill(
+                            ui,
+                            t,
+                            status_meta.0,
+                            status_meta.1,
+                            status_meta.1.gamma_multiply(0.14),
+                        );
+                        ui.label(
+                            RichText::new(hash_text)
+                                .monospace()
+                                .size(11.0)
+                                .color(t.text_muted),
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let can_import = row.expected_sha256_prefix.is_some();
-                            if secondary_button(ui, t, "Import Local File...", can_import).clicked() {
+                            if secondary_button(ui, t, tx.import_local_btn, can_import).clicked() {
                                 cmds.push(UiCommand::ImportModelFile(row.id));
                             }
-                            let can_download = !state.offline_mode && row.has_download_url && can_import;
-                            if secondary_button(ui, t, "Download", can_download)
+                            let can_download =
+                                !state.offline_mode && row.has_download_url && can_import;
+                            if secondary_button(ui, t, tx.download_btn, can_download)
                                 .on_disabled_hover_text(if state.offline_mode {
-                                    "Offline Mode is enabled"
+                                    tx.download_disabled_offline
                                 } else {
-                                    "No pinned automatic download URL configured yet"
+                                    tx.download_disabled_unconfigured
                                 })
                                 .clicked()
                             {
@@ -592,27 +627,26 @@ fn render_model_manager_modal(
     state.show_model_manager = open;
 }
 
-fn render_status_bar(ui: &mut Ui, t: &DesignTokens, state: &LoopforgeUiState) {
+fn render_status_bar(ui: &mut Ui, t: &DesignTokens, tx: &UiText, state: &LoopforgeUiState) {
     ui.horizontal_centered(|ui| {
         let dot_color = if state.runtime_available {
             t.ok
         } else {
             t.warn
         };
-        status_pill(
-            ui,
-            t,
-            &state.runtime_summary,
-            dot_color,
-            dot_color.gamma_multiply(0.14),
-        );
+        let label = if state.runtime_available {
+            state.runtime_summary.as_str()
+        } else {
+            tx.runtime_missing_label
+        };
+        status_pill(ui, t, label, dot_color, dot_color.gamma_multiply(0.14));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if let Some(busy) = &state.busy_label {
                 ui.spinner();
                 ui.label(RichText::new(busy).size(11.0).color(t.accent));
             } else {
                 ui.label(
-                    RichText::new("Idle • Local Only")
+                    RichText::new(tx.idle_local_only)
                         .size(11.0)
                         .color(t.text_muted),
                 );

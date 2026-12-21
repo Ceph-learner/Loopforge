@@ -4,6 +4,7 @@ use loopforge_audio::AudioProcessInfo;
 use loopforge_dsp::{KeyDetectionResult, KeyDetectorKind};
 use loopforge_models::{DownloadProgress, ModelId, ModelStatus, all_model_specs};
 
+use crate::i18n::Language;
 use crate::theme::ThemeMode;
 
 /// Active audio input source selection.
@@ -48,6 +49,7 @@ pub struct ModelRowState {
 /// Pure UI state owned by the presentation layer and driven cleanly by background events.
 #[derive(Debug, Clone)]
 pub struct LoopforgeUiState {
+    pub language: Language,
     pub theme: ThemeMode,
     pub applied_theme: Option<ThemeMode>,
     pub offline_mode: bool,
@@ -111,6 +113,7 @@ impl Default for LoopforgeUiState {
             .collect();
 
         Self {
+            language: Language::ZhCn,
             theme: ThemeMode::Dark,
             applied_theme: None,
             offline_mode: false,
@@ -146,6 +149,7 @@ impl Default for LoopforgeUiState {
 /// Commands emitted by the pure `egui` view layer to the desktop application controller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiCommand {
+    ToggleLanguage,
     ToggleTheme,
     ToggleOfflineMode,
     RefreshProcesses,

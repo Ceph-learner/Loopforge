@@ -29,3 +29,15 @@ This file tracks internal engineering sessions, verification scope, and observed
 - **Next Steps**:
   - Execute Windows 11 manual checklist
   - Pin verified SHA-256 and tensor layout specs for MDX-Net 2-stem ONNX and ADTOF drum ONNX checkpoints before enabling live inference
+
+## Session 02 — Full Pipeline Wiring, Chinese-First Polish, Brand Assets & Windows Release v0.1.0
+- **Date**: 2026-12-21
+- **Scope**:
+  - Pinned verified SHA-256 & URLs for `UVR-MDX-NET-Inst_HQ_3.onnx` (MIT) and `adtof_frame_rnn.onnx` (CC BY-NC-SA 4.0)
+  - Implemented UVR centered stereo STFT/ISTFT MDX-Net 2-stem separation (`mdx_stft_chunk` / `mdx_istft_chunk` / `derive_residual_stems`) and ADTOF `Frame_RNN` inference in `loopforge-dsp`
+  - Added brand SVGs, `loopforge_256.png`, multi-size `loopforge.ico`, system CJK font loader, bilingual `ZhCn`/`En` UI copy (`i18n.rs`), and dark/light Chinese preview PNGs
+  - Split binaries into `Loopforge` (Windows GUI subsystem + embedded icon via `winresource`) and `loopforge-cli`
+  - Rewrote `README.md` in Simplified Chinese with English `README.en.md`, added `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/USER_GUIDE.md`, `docs/FAQ.md`, issue templates
+  - Added `packaging/installer.iss` (Inno Setup 6) and `.github/workflows/release-windows.yml` bundling `Microsoft.ML.OnnxRuntime.DirectML 1.24.4` with relocated portable smoke test
+- **SteamOS Local Verification**: `fmt`, `clippy -D warnings`, `cargo test` (18/18 passed; 2 ORT tests skipped locally), `cargo deny check licenses` (`licenses ok`)
+- **CI & Release Status**: Pending push of `main` and authorized tag `v0.1.0`.

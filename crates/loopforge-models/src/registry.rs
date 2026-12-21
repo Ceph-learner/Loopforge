@@ -8,6 +8,15 @@ use crate::error::ModelError;
 pub const DRONE_V2_SHA256: &str =
     "d0f0f1dff52150b8c3fe1b7d70958a6fe17cdb862ba921421fecefeb4d302d0f";
 
+/// Pinned SHA-256 digest of `UVR-MDX-NET-Inst_HQ_3.onnx` from `TRvlvr/model_repo` (MIT license).
+pub const MDX_NET_INST_HQ_3_SHA256: &str =
+    "317554b07fe1ea5279a77f2b1520a41ea4b93432560c4ffd08792c30fddf9adc";
+
+/// Pinned SHA-256 digest of `adtof_frame_rnn.onnx` from `thebluescreen/adtof-drums-onnx`
+/// (**CC BY-NC-SA 4.0 — non-commercial use only**).
+pub const ADTOF_FRAME_RNN_SHA256: &str =
+    "189ca3c2bc7339a5f0fdc0bb11069d4bcc4fafabd142e945228c368c379b6227";
+
 /// Stable identifiers for Loopforge models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ModelId {
@@ -102,32 +111,36 @@ const ALL_MODELS: [ModelSpec; 4] = [
     },
     ModelSpec {
         id: ModelId::MdxNet2Stem,
-        display_name: "MDX-Net 2-Stem (Vocals / Instrumental)",
-        role: "6-second chunked ONNX 2-stem source separation",
-        filename: "mdx-net-2stem.onnx",
+        display_name: "UVR-MDX-NET-Inst_HQ_3 (2-Stem)",
+        role: "6-second chunked ONNX 2-stem source separation (Vocals / Instrumental)",
+        filename: "UVR-MDX-NET-Inst_HQ_3.onnx",
         tier: PackagingTier::ReleaseAsset,
-        hash_policy: HashPolicy::PendingVerification,
-        expected_bytes: None,
-        default_urls: &[],
+        hash_policy: HashPolicy::VerifiedSha256(MDX_NET_INST_HQ_3_SHA256),
+        expected_bytes: Some(66_759_214),
+        default_urls: &[
+            "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_3.onnx",
+        ],
         license: LicenseNotice {
-            name: "MIT (verify checkpoint)",
+            name: "MIT",
             commercial_use_allowed: true,
             source_url: "https://github.com/Anjok07/ultimatevocalremovergui",
         },
     },
     ModelSpec {
         id: ModelId::AdtofDrums,
-        display_name: "ADTOF Drums (5-Class MIDI)",
-        role: "Kick / Snare / Tom / Hi-Hat / Cymbal transcription",
-        filename: "adtof-drums.onnx",
+        display_name: "ADTOF Frame_RNN (Drums MIDI)",
+        role: "Kick / Snare / Tom / Hi-Hat / Cymbal transcription (44.1 kHz mono)",
+        filename: "adtof_frame_rnn.onnx",
         tier: PackagingTier::ReleaseAsset,
-        hash_policy: HashPolicy::PendingVerification,
-        expected_bytes: None,
-        default_urls: &[],
+        hash_policy: HashPolicy::VerifiedSha256(ADTOF_FRAME_RNN_SHA256),
+        expected_bytes: Some(2_171_762),
+        default_urls: &[
+            "https://huggingface.co/thebluescreen/adtof-drums-onnx/resolve/main/adtof_frame_rnn.onnx",
+        ],
         license: LicenseNotice {
             name: "CC BY-NC-SA 4.0",
             commercial_use_allowed: false,
-            source_url: "https://github.com/xavriley/ADTOF-pytorch",
+            source_url: "https://huggingface.co/thebluescreen/adtof-drums-onnx",
         },
     },
     ModelSpec {

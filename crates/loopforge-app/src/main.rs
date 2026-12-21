@@ -1,17 +1,22 @@
-mod cli;
-mod worker;
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 
+use loopforge_app::cli;
+use loopforge_app::worker::{AppWorker, WorkerEvent, WorkerJob};
 use loopforge_audio::{
     AudioBuffer, CaptureHandle, CaptureTarget, list_capturable_processes, write_wav_f32,
 };
-use loopforge_dsp::{BassNote, DrumHit, write_bass_midi, write_drums_midi};
+use loopforge_dsp::{BassNote, DrumHit, SeparatedStems, write_bass_midi, write_drums_midi};
 use loopforge_inference::probe_runtime;
 use loopforge_models::ModelStore;
 use loopforge_ui::{
-    ActionBanner, BannerKind, LoopforgeUiState, SourceMode, UiCommand, render_root,
+    ActionBanner, BannerKind, Language, LoopforgeUiState, SourceMode, UiCommand,
+    load_system_cjk_fonts, render_root,
 };
 
-use crate::worker::{AppWorker, WorkerEvent, WorkerJob};
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/brand/loopforge_256.png");
 
 struct LoopforgeApp {
     ui: LoopforgeUiState,
@@ -19,6 +24,7 @@ struct LoopforgeApp {
     worker: AppWorker,
     capture: Option<CaptureHandle>,
     current_audio: Option<AudioBuffer>,
+    separated_stems: Option<SeparatedStems>,
     drum_hits: Vec<DrumHit>,
     bass_notes: Vec<BassNote>,
 }
@@ -26,6 +32,8 @@ struct LoopforgeApp {
 impl LoopforgeApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        load_system_cjk_fonts(&cc.egui_ctx);
+
         let store =
             ModelStore::default_store().expect("failed to initialize Loopforge model store");
         cli::ensure_bundled_models(&store);
@@ -47,12 +55,12 @@ impl LoopforgeApp {
                 .unwrap_or("onnxruntime");
             format!("ONNX Runtime: {name}")
         } else {
-            "ONNX Runtime: missing".to_string()
+            "ONNX Runtime：未检测到".to_string()
         };
         if let Some(guidance) = probe.guidance {
             ui.banner = Some(ActionBanner {
                 kind: BannerKind::Warning,
-                title: "ONNX Runtime library not found".to_string(),
+                title: "未检测到 ONNX Runtime 动态库".to_string(),
                 detail: guidance,
             });
         }
@@ -64,6 +72,7 @@ impl LoopforgeApp {
             worker,
             capture: None,
             current_audio: None,
+            separated_stems: None,
             drum_hits: Vec::new(),
             bass_notes: Vec::new(),
         }
@@ -80,6 +89,7 @@ impl LoopforgeApp {
         self.ui.has_stems = false;
         self.ui.drum_hit_count = None;
         self.ui.bass_note_count = None;
+        self.separated_stems = None;
         self.drum_hits.clear();
         self.bass_notes.clear();
         self.current_audio = Some(audio);
@@ -95,6 +105,31 @@ impl LoopforgeApp {
                 WorkerEvent::KeyDetected(res) => {
                     self.ui.busy_label = None;
                     self.ui.key_result = Some(res);
+                }
+                WorkerEvent::StemsSeparated(stems) => {
+                    self.ui.busy_label = None;
+                    self.ui.has_stems = true;
+                    self.separated_stems = Some(stems);
+                    self.ui.banner = Some(ActionBanner {
+                        kind: BannerKind::Success,
+                        title: if self.ui.language == Language::ZhCn {
+                            "2 轨分轨完成"
+                        } else {
+                            "2-stem separation complete"
+                        }
+                        .to_string(),
+                        detail: if self.ui.language == Language::ZhCn {
+                            "已生成人声与伴奏音轨，可勾选后点击“导出所选 WAV”。"
+                        } else {
+                            "Vocals and Instrumental stems are ready to export as WAV."
+                        }
+                        .to_string(),
+                    });
+                }
+                WorkerEvent::DrumsTranscribed(hits) => {
+                    self.ui.busy_label = None;
+                    self.ui.drum_hit_count = Some(hits.len());
+                    self.drum_hits = hits;
                 }
                 WorkerEvent::BassTranscribed(notes) => {
                     self.ui.busy_label = None;
@@ -113,8 +148,13 @@ impl LoopforgeApp {
                     }
                     self.ui.banner = Some(ActionBanner {
                         kind: BannerKind::Success,
-                        title: "Model verified".to_string(),
-                        detail: format!("Model '{}' passed SHA-256 verification.", id.as_str()),
+                        title: if self.ui.language == Language::ZhCn {
+                            "模型校验通过"
+                        } else {
+                            "Model verified"
+                        }
+                        .to_string(),
+                        detail: format!("{} SHA-256 verified.", id.as_str()),
                     });
                 }
                 WorkerEvent::Error { title, detail } => {
@@ -131,6 +171,9 @@ impl LoopforgeApp {
 
     fn handle_command(&mut self, cmd: UiCommand) {
         match cmd {
+            UiCommand::ToggleLanguage => {
+                self.ui.language = self.ui.language.toggled();
+            }
             UiCommand::ToggleTheme => {
                 self.ui.theme = self.ui.theme.toggled();
             }
@@ -149,7 +192,11 @@ impl LoopforgeApp {
                     )
                     .pick_file()
                 {
-                    self.ui.busy_label = Some("Decoding audio...".to_string());
+                    self.ui.busy_label = Some(if self.ui.language == Language::ZhCn {
+                        "正在解码音频...".to_string()
+                    } else {
+                        "Decoding audio...".to_string()
+                    });
                     let _ = self.worker.submit(WorkerJob::DecodeFile(path));
                 }
             }
@@ -160,8 +207,9 @@ impl LoopforgeApp {
                         let Some(pid) = self.ui.selected_pid else {
                             self.ui.banner = Some(ActionBanner {
                                 kind: BannerKind::Warning,
-                                title: "No process selected".to_string(),
-                                detail: "Refresh and select a running Windows process before starting Process Loopback capture.".to_string(),
+                                title: "未选择目标进程".to_string(),
+                                detail: "请先刷新并选择一个正在发声的 Windows 进程，再开始进程环回捕获。"
+                                    .to_string(),
                             });
                             return;
                         };
@@ -183,7 +231,7 @@ impl LoopforgeApp {
                     Err(err) => {
                         self.ui.banner = Some(ActionBanner {
                             kind: BannerKind::Error,
-                            title: "Capture failed to start".to_string(),
+                            title: "捕获启动失败".to_string(),
                             detail: err.to_string(),
                         });
                     }
@@ -197,7 +245,7 @@ impl LoopforgeApp {
                         Err(err) => {
                             self.ui.banner = Some(ActionBanner {
                                 kind: BannerKind::Error,
-                                title: "Capture stopped with error".to_string(),
+                                title: "停止捕获时发生错误".to_string(),
                                 detail: err.to_string(),
                             });
                         }
@@ -215,14 +263,14 @@ impl LoopforgeApp {
                         Ok(()) => {
                             self.ui.banner = Some(ActionBanner {
                                 kind: BannerKind::Success,
-                                title: "WAV exported".to_string(),
-                                detail: format!("Saved to {}", path.display()),
+                                title: "WAV 导出成功".to_string(),
+                                detail: path.display().to_string(),
                             });
                         }
                         Err(err) => {
                             self.ui.banner = Some(ActionBanner {
                                 kind: BannerKind::Error,
-                                title: "WAV export failed".to_string(),
+                                title: "WAV 导出失败".to_string(),
                                 detail: err.to_string(),
                             });
                         }
@@ -231,7 +279,11 @@ impl LoopforgeApp {
             }
             UiCommand::RunKeyDetection => {
                 if let Some(audio) = self.current_audio.clone() {
-                    self.ui.busy_label = Some("Detecting key...".to_string());
+                    self.ui.busy_label = Some(if self.ui.language == Language::ZhCn {
+                        "正在检测调性...".to_string()
+                    } else {
+                        "Detecting key...".to_string()
+                    });
                     let _ = self.worker.submit(WorkerJob::DetectKey {
                         audio,
                         kind: self.ui.key_detector_kind,
@@ -239,19 +291,65 @@ impl LoopforgeApp {
                 }
             }
             UiCommand::RunStemSeparation => {
-                self.ui.banner = Some(ActionBanner {
-                    kind: BannerKind::Info,
-                    title: "2-stem checkpoint not pinned yet".to_string(),
-                    detail: "Pin a verified MDX-Net ONNX checkpoint in Model Manager before running live stem separation.".to_string(),
-                });
+                if let Some(audio) = self.current_audio.clone() {
+                    self.ui.busy_label = Some(if self.ui.language == Language::ZhCn {
+                        "正在运行 2 轨分轨（约 6 秒分块）...".to_string()
+                    } else {
+                        "Separating 2 stems...".to_string()
+                    });
+                    let _ = self.worker.submit(WorkerJob::SeparateStems(audio));
+                }
             }
-            UiCommand::ExportSelectedStems => {}
+            UiCommand::ExportSelectedStems => {
+                if let Some(stems) = &self.separated_stems
+                    && let Some(dir) = rfd::FileDialog::new().pick_folder()
+                {
+                    let base = self
+                        .ui
+                        .audio_label
+                        .as_deref()
+                        .and_then(|s| std::path::Path::new(s).file_stem()?.to_str())
+                        .unwrap_or("loopforge");
+                    let mut saved = Vec::new();
+                    let mut err_msg = None;
+                    if self.ui.export_vocals {
+                        let p = dir.join(format!("{base}_vocals.wav"));
+                        match write_wav_f32(&p, &stems.vocals) {
+                            Ok(()) => saved.push(p.display().to_string()),
+                            Err(err) => err_msg = Some(err.to_string()),
+                        }
+                    }
+                    if self.ui.export_instrumental && err_msg.is_none() {
+                        let p = dir.join(format!("{base}_instrumental.wav"));
+                        match write_wav_f32(&p, &stems.instrumental) {
+                            Ok(()) => saved.push(p.display().to_string()),
+                            Err(err) => err_msg = Some(err.to_string()),
+                        }
+                    }
+                    if let Some(detail) = err_msg {
+                        self.ui.banner = Some(ActionBanner {
+                            kind: BannerKind::Error,
+                            title: "导出分轨失败".to_string(),
+                            detail,
+                        });
+                    } else if !saved.is_empty() {
+                        self.ui.banner = Some(ActionBanner {
+                            kind: BannerKind::Success,
+                            title: "已导出所选分轨 WAV".to_string(),
+                            detail: saved.join("  |  "),
+                        });
+                    }
+                }
+            }
             UiCommand::RunDrumTranscription => {
-                self.ui.banner = Some(ActionBanner {
-                    kind: BannerKind::Info,
-                    title: "ADTOF drum checkpoint not installed".to_string(),
-                    detail: "Pin and import adtof-drums.onnx (CC BY-NC-SA 4.0, non-commercial only) to run drum transcription.".to_string(),
-                });
+                if let Some(audio) = self.current_audio.clone() {
+                    self.ui.busy_label = Some(if self.ui.language == Language::ZhCn {
+                        "正在转写鼓组（ADTOF）...".to_string()
+                    } else {
+                        "Transcribing drums (ADTOF)...".to_string()
+                    });
+                    let _ = self.worker.submit(WorkerJob::TranscribeDrums(audio));
+                }
             }
             UiCommand::ExportDrumsMidi => {
                 if let Some(path) = rfd::FileDialog::new()
@@ -262,14 +360,18 @@ impl LoopforgeApp {
                 {
                     self.ui.banner = Some(ActionBanner {
                         kind: BannerKind::Error,
-                        title: "Drum MIDI export failed".to_string(),
+                        title: "鼓组 MIDI 导出失败".to_string(),
                         detail: err.to_string(),
                     });
                 }
             }
             UiCommand::RunBassTranscription => {
                 if let Some(audio) = self.current_audio.clone() {
-                    self.ui.busy_label = Some("Transcribing bass (pYIN + Viterbi)...".to_string());
+                    self.ui.busy_label = Some(if self.ui.language == Language::ZhCn {
+                        "正在转写贝斯（pYIN + Viterbi）...".to_string()
+                    } else {
+                        "Transcribing bass (pYIN + Viterbi)...".to_string()
+                    });
                     let _ = self.worker.submit(WorkerJob::TranscribeBass(audio));
                 }
             }
@@ -282,7 +384,7 @@ impl LoopforgeApp {
                 {
                     self.ui.banner = Some(ActionBanner {
                         kind: BannerKind::Error,
-                        title: "Bass MIDI export failed".to_string(),
+                        title: "贝斯 MIDI 导出失败".to_string(),
                         detail: err.to_string(),
                     });
                 }
@@ -334,6 +436,16 @@ impl eframe::App for LoopforgeApp {
     }
 }
 
+fn load_app_icon() -> Option<egui::IconData> {
+    let img = image::load_from_memory(APP_ICON_PNG).ok()?.into_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -342,16 +454,16 @@ fn main() -> eframe::Result<()> {
         )
         .init();
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(code) = cli::try_run_cli(&args) {
-        std::process::exit(code);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Loopforge")
+        .with_inner_size([1180.0, 760.0])
+        .with_min_inner_size([920.0, 620.0]);
+    if let Some(icon) = load_app_icon() {
+        viewport = viewport.with_icon(icon);
     }
 
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Loopforge")
-            .with_inner_size([1180.0, 760.0])
-            .with_min_inner_size([920.0, 620.0]),
+        viewport,
         ..Default::default()
     };
 

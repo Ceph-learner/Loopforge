@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="lf_bg_light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#EEF0F5" />
+    </linearGradient>
+    <linearGradient id="lf_accent_light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#9B6CFF" />
+      <stop offset="55%" stop-color="#7C3AED" />
+      <stop offset="100%" stop-color="#5B21B6" />
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="url(#lf_bg_light)" stroke="#CBD5E1" stroke-width="4" />
+  <!-- Open practice loop ring -->
+  <path d="M 196 98 A 74 74 0 1 1 162 61" fill="none" stroke="url(#lf_accent_light)" stroke-width="18" stroke-linecap="round" />
+  <!-- Loop arrow head -->
+  <path d="M 150 42 L 178 62 L 148 76 Z" fill="#7C3AED" />
+  <!-- Inner forged waveform bars -->
+  <rect x="86" y="114" width="12" height="28" rx="6" fill="#475569" />
+  <rect x="108" y="92" width="12" height="72" rx="6" fill="#7C3AED" />
+  <rect x="130" y="78" width="12" height="100" rx="6" fill="#0F172A" />
+  <rect x="152" y="102" width="12" height="52" rx="6" fill="#9B6CFF" />
+</svg>

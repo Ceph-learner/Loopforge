@@ -5,9 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[lib]
+name = "loopforge_app"
+path = "src/lib.rs"
+
 [[bin]]
-name = "loopforge-app"
+name = "Loopforge"
 path = "src/main.rs"
+
+[[bin]]
+name = "loopforge-cli"
+path = "src/bin/loopforge-cli.rs"
 
 [dependencies]
 loopforge-audio.workspace = true
@@ -18,11 +26,15 @@ loopforge-ui.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui_extras.workspace = true
+image.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
 
 [lints]
 workspace = true

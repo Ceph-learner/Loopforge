@@ -56,7 +56,7 @@ pub fn waveform_view(
     t: &DesignTokens,
     peaks: &[(f32, f32)],
     live_peak: f32,
-    is_capturing: bool,
+    empty_hint: &str,
 ) {
     let desired = Vec2::new(ui.available_width().max(120.0), 112.0);
     let (rect, _resp) = ui.allocate_exact_size(desired, Sense::hover());
@@ -80,15 +80,10 @@ pub fn waveform_view(
     );
 
     if peaks.is_empty() {
-        let msg = if is_capturing {
-            "Capturing live audio..."
-        } else {
-            "Import an audio file or start capture to preview waveform"
-        };
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
-            msg,
+            empty_hint,
             FontId::proportional(12.0),
             t.text_muted,
         );

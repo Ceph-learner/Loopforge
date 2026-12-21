@@ -1,12 +1,13 @@
 use std::fs::{self, File};
 use std::path::Path;
 
-use loopforge_audio::AudioBuffer;
+use loopforge_audio::{AudioBuffer, resample_mono};
 use loopforge_inference::{ManagedSession, ProviderPreference};
 use midly::num::{u4, u7, u15, u24, u28};
 use midly::{
     Format, Header, MetaMessage, MidiMessage, Smf, Timing, Track, TrackEvent, TrackEventKind,
 };
+use ndarray::Array2;
 use serde::{Deserialize, Serialize};
 
 use crate::error::DspError;
@@ -148,13 +149,19 @@ pub trait DrumTranscriber: Send {
     fn transcribe(&mut self, audio: &AudioBuffer) -> Result<Vec<DrumHit>, DspError>;
 }
 
-/// ADTOF ONNX drum transcriber shell (CC BY-NC-SA 4.0 weights; non-commercial use only).
+/// ADTOF Frame_RNN ONNX drum transcriber (`CC BY-NC-SA 4.0` — non-commercial use only).
+///
+/// Tensor contract (`thebluescreen/adtof-drums-onnx`):
+/// - Input `waveform`: `[1, samples]` `f32`, mono, 44.1 kHz, clamped to `[-1, 1]`
+/// - Output `activations`: `[1, ceil(samples / 441), 5]` sigmoid probabilities at 100 fps
 pub struct AdtofDrumTranscriber {
-    _session: ManagedSession,
+    session: ManagedSession,
     peak_cfg: AdtofPeakConfig,
 }
 
 impl AdtofDrumTranscriber {
+    pub const SAMPLE_RATE: u32 = 44_100;
+
     pub fn load(
         model_path: &Path,
         peak_cfg: AdtofPeakConfig,
@@ -162,10 +169,7 @@ impl AdtofDrumTranscriber {
         intra_threads: usize,
     ) -> Result<Self, DspError> {
         let session = ManagedSession::load(model_path, preference, intra_threads)?;
-        Ok(Self {
-            _session: session,
-            peak_cfg,
-        })
+        Ok(Self { session, peak_cfg })
     }
 
     pub fn peak_config(&self) -> AdtofPeakConfig {
@@ -178,11 +182,56 @@ impl DrumTranscriber for AdtofDrumTranscriber {
         "adtof-drums"
     }
 
-    fn transcribe(&mut self, _audio: &AudioBuffer) -> Result<Vec<DrumHit>, DspError> {
-        Err(DspError::ModelNotInstalled {
-            model: "adtof-drums".to_string(),
-            guidance: "ADTOF drum weights (CC BY-NC-SA 4.0, non-commercial only) are not yet installed. Pin and import the verified adtof-drums.onnx checkpoint to run drum transcription.".to_string(),
-        })
+    fn transcribe(&mut self, audio: &AudioBuffer) -> Result<Vec<DrumHit>, DspError> {
+        if audio.is_empty() {
+            return Err(DspError::InvalidInput(
+                "cannot transcribe drums on an empty audio buffer".to_string(),
+            ));
+        }
+        let mono = audio.to_mono();
+        let mut mono_44k = resample_mono(&mono, audio.sample_rate, Self::SAMPLE_RATE)?;
+        for s in &mut mono_44k {
+            *s = if s.is_finite() {
+                s.clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+        }
+
+        let input = Array2::from_shape_vec((1, mono_44k.len()), mono_44k)
+            .map_err(|err| DspError::ProcessingFailed(err.to_string()))?;
+        let tensor = ort::value::TensorRef::from_array_view(&input)
+            .map_err(|err| loopforge_inference::InferenceError::ExecutionFailed(err.to_string()))?;
+        let outputs = self
+            .session
+            .session_mut()
+            .run(ort::inputs!["waveform" => tensor])
+            .map_err(|err| loopforge_inference::InferenceError::ExecutionFailed(err.to_string()))?;
+        let (shape, values) = outputs["activations"]
+            .try_extract_tensor::<f32>()
+            .map_err(|err| loopforge_inference::InferenceError::ExecutionFailed(err.to_string()))?;
+        if shape.len() != 3 || shape[0] != 1 || shape[2] != 5 {
+            return Err(DspError::Inference(
+                loopforge_inference::InferenceError::InvalidShape(format!(
+                    "expected ADTOF activations shape [1, frames, 5], got {:?}",
+                    shape.as_ref()
+                )),
+            ));
+        }
+
+        let frames = shape[1] as usize;
+        let mut probs = Vec::with_capacity(frames);
+        for f in 0..frames {
+            let base = f * 5;
+            probs.push([
+                values[base],
+                values[base + 1],
+                values[base + 2],
+                values[base + 3],
+                values[base + 4],
+            ]);
+        }
+        Ok(pick_drum_peaks(&probs, &self.peak_cfg))
     }
 }
 

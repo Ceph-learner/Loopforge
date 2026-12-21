@@ -1,12 +1,13 @@
 use loopforge_dsp::{KeyDetectionResult, KeyDetectorKind, Mode, MusicalKey, Tonic};
-use loopforge_ui::{ActionBanner, BannerKind, LoopforgeUiState, ThemeMode, render_root};
+use loopforge_ui::{ActionBanner, BannerKind, Language, LoopforgeUiState, ThemeMode, render_root};
 
 #[test]
-fn headless_egui_renders_dark_and_light_themes_and_modal_without_panic() {
+fn headless_egui_renders_bilingual_dark_and_light_themes_without_panic() {
     let ctx = egui::Context::default();
     egui_extras::install_image_loaders(&ctx);
 
     let mut state = LoopforgeUiState {
+        language: Language::ZhCn,
         theme: ThemeMode::Dark,
         audio_label: Some("demo_track.wav".to_string()),
         sample_rate: Some(44_100),
@@ -16,21 +17,21 @@ fn headless_egui_renders_dark_and_light_themes_and_modal_without_panic() {
         key_detector_kind: KeyDetectorKind::DroneV2,
         key_result: Some(KeyDetectionResult {
             primary: MusicalKey {
-                tonic: Tonic::A,
+                tonic: Tonic::FSharp,
                 mode: Mode::Minor,
             },
             confidence: 0.82,
             top_candidates: vec![
                 (
                     MusicalKey {
-                        tonic: Tonic::A,
+                        tonic: Tonic::FSharp,
                         mode: Mode::Minor,
                     },
                     0.82,
                 ),
                 (
                     MusicalKey {
-                        tonic: Tonic::C,
+                        tonic: Tonic::A,
                         mode: Mode::Major,
                     },
                     0.12,
@@ -42,28 +43,26 @@ fn headless_egui_renders_dark_and_light_themes_and_modal_without_panic() {
         show_model_manager: true,
         banner: Some(ActionBanner {
             kind: BannerKind::Warning,
-            title: "ONNX Runtime not found".to_string(),
-            detail: "Set ORT_DYLIB_PATH or place onnxruntime.dll beside the executable."
-                .to_string(),
+            title: "未检测到 ONNX Runtime".to_string(),
+            detail: "请将 onnxruntime.dll 放在程序同级目录或设置 ORT_DYLIB_PATH。".to_string(),
         }),
         ..Default::default()
     };
 
-    // Dark theme pass
     let input = egui::RawInput::default();
-    let mut dark_out = ctx.run_ui(input.clone(), |ui| {
-        let cmds = render_root(ui, &mut state);
-        assert!(cmds.is_empty());
-    });
-    dark_out.textures_delta.clear();
-    assert_eq!(state.applied_theme, Some(ThemeMode::Dark));
-
-    // Light theme pass
-    state.theme = ThemeMode::Light;
-    let mut light_out = ctx.run_ui(input, |ui| {
-        let cmds = render_root(ui, &mut state);
-        assert!(cmds.is_empty());
-    });
-    light_out.textures_delta.clear();
-    assert_eq!(state.applied_theme, Some(ThemeMode::Light));
+    for (lang, theme) in [
+        (Language::ZhCn, ThemeMode::Dark),
+        (Language::ZhCn, ThemeMode::Light),
+        (Language::En, ThemeMode::Dark),
+        (Language::En, ThemeMode::Light),
+    ] {
+        state.language = lang;
+        state.theme = theme;
+        let mut out = ctx.run_ui(input.clone(), |ui| {
+            let cmds = render_root(ui, &mut state);
+            assert!(cmds.is_empty());
+        });
+        out.textures_delta.clear();
+        assert_eq!(state.applied_theme, Some(theme));
+    }
 }
