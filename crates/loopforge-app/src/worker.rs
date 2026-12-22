@@ -15,10 +15,9 @@ use loopforge_dsp::{
     SheetSage2UpgradeDescriptor, StemSeparator,
 };
 use loopforge_inference::{ProviderPreference, ensure_ort_initialized};
-
 use loopforge_models::{DownloadProgress, ModelId, ModelStatus, ModelStore, model_spec};
 
-/// Bounded jobs dispatched from the UI thread to the single background worker thread.
+/// Bounded jobs dispatched from the UI thread to the single inference worker thread.
 pub enum WorkerJob {
     DecodeFile(PathBuf),
     DetectKey {
@@ -29,18 +28,11 @@ pub enum WorkerJob {
     SeparateStemsHtDemucs6s(AudioBuffer),
     TranscribeDrums(AudioBuffer),
     TranscribeBass(AudioBuffer),
-    DownloadModel {
-        id: ModelId,
-        offline_mode: bool,
-    },
-    ImportModel {
-        id: ModelId,
-        src: PathBuf,
-    },
+    InvalidateModel(ModelId),
     Shutdown,
 }
 
-/// Completion and progress events sent from the single background worker thread to the UI.
+/// Completion and progress events sent from the inference worker thread to the UI.
 pub enum WorkerEvent {
     AudioLoaded {
         label: String,
@@ -55,18 +47,10 @@ pub enum WorkerEvent {
     StemsSeparated(SeparatedStems),
     DrumsTranscribed(Vec<DrumHit>),
     BassTranscribed(Vec<BassNote>),
-    DownloadProgress {
-        id: ModelId,
-        progress: DownloadProgress,
-    },
-    ModelUpdated {
-        id: ModelId,
-        status: ModelStatus,
-    },
     Error(LocalizedError),
 }
 
-/// Single-owner background worker ensuring `ort::Session` instances never cross threads.
+/// Single-owner background inference worker ensuring `ort::Session` instances never cross threads.
 pub struct AppWorker {
     tx: SyncSender<WorkerJob>,
     rx: Receiver<WorkerEvent>,
@@ -114,7 +98,141 @@ impl Drop for AppWorker {
     }
 }
 
-fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSender<WorkerEvent>) {
+/// Jobs executed on the dedicated model download/import thread so network transfers never block
+/// audio decoding or ONNX inference.
+pub enum DownloadJob {
+    DownloadModel { id: ModelId, offline_mode: bool },
+    ImportModel { id: ModelId, src: PathBuf },
+    Shutdown,
+}
+
+/// Progress and completion events emitted by `DownloadWorker`.
+pub enum DownloadEvent {
+    Progress {
+        id: ModelId,
+        progress: DownloadProgress,
+    },
+    Finished {
+        id: ModelId,
+        status: ModelStatus,
+    },
+    Error {
+        id: ModelId,
+        status: ModelStatus,
+        error: LocalizedError,
+    },
+}
+
+/// Dedicated background worker for model downloads and manual SHA-256-verified imports.
+pub struct DownloadWorker {
+    tx: SyncSender<DownloadJob>,
+    rx: Receiver<DownloadEvent>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl DownloadWorker {
+    pub fn spawn(store: ModelStore) -> Self {
+        let (job_tx, job_rx) = mpsc::sync_channel::<DownloadJob>(8);
+        let (evt_tx, evt_rx) = mpsc::sync_channel::<DownloadEvent>(64);
+
+        let join = thread::Builder::new()
+            .name("loopforge-downloader".to_string())
+            .spawn(move || run_download_loop(store, job_rx, evt_tx))
+            .expect("failed to spawn model download worker thread");
+
+        Self {
+            tx: job_tx,
+            rx: evt_rx,
+            join: Some(join),
+        }
+    }
+
+    pub fn submit(&self, job: DownloadJob) -> Result<(), String> {
+        self.tx
+            .try_send(job)
+            .map_err(|_| "下载队列繁忙，请等待当前任务完成 / Download queue is busy.".to_string())
+    }
+
+    pub fn try_recv(&self) -> Option<DownloadEvent> {
+        self.rx.try_recv().ok()
+    }
+
+    pub fn shutdown(&mut self) {
+        let _ = self.tx.try_send(DownloadJob::Shutdown);
+        if let Some(handle) = self.join.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for DownloadWorker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn run_download_loop(
+    mut store: ModelStore,
+    rx: Receiver<DownloadJob>,
+    tx: SyncSender<DownloadEvent>,
+) {
+    while let Ok(job) = rx.recv() {
+        match job {
+            DownloadJob::Shutdown => break,
+            DownloadJob::DownloadModel { id, offline_mode } => {
+                store.set_offline_mode(offline_mode);
+                let Some(url) = model_spec(id).default_urls.first().copied() else {
+                    let _ = tx.send(DownloadEvent::Error {
+                        id,
+                        status: store.status(id),
+                        error: LocalizedError::new(
+                            "暂无自动下载地址",
+                            "Automatic download unavailable",
+                            "该模型槽位暂未固定下载链接，请使用“手动导入本地文件...”。",
+                            "No automatic download URL is configured for this model slot. Use 'Import Local File...'.",
+                        ),
+                    });
+                    continue;
+                };
+                let tx_prog = tx.clone();
+                match store.download_with_resume(id, url, |progress| {
+                    let _ = tx_prog.try_send(DownloadEvent::Progress { id, progress });
+                }) {
+                    Ok(_) => {
+                        let _ = tx.send(DownloadEvent::Finished {
+                            id,
+                            status: store.status(id),
+                        });
+                    }
+                    Err(err) => {
+                        let _ = tx.send(DownloadEvent::Error {
+                            id,
+                            status: store.status(id),
+                            error: format_model_error(&err),
+                        });
+                    }
+                }
+            }
+            DownloadJob::ImportModel { id, src } => match store.import_local_file(id, &src) {
+                Ok(_) => {
+                    let _ = tx.send(DownloadEvent::Finished {
+                        id,
+                        status: store.status(id),
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(DownloadEvent::Error {
+                        id,
+                        status: store.status(id),
+                        error: format_model_error(&err),
+                    });
+                }
+            },
+        }
+    }
+}
+
+fn run_worker_loop(store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSender<WorkerEvent>) {
     // Keep loaded ONNX sessions strictly confined to this single worker thread.
     // `cached_htdemucs` (~1.1 GB peak RAM) is mutually exclusive with MDX/ADTOF and
     // released lazily after 120 seconds of inactivity.
@@ -136,6 +254,15 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
         };
         match job {
             WorkerJob::Shutdown => break,
+            WorkerJob::InvalidateModel(id) => {
+                invalidate_cached_model(
+                    id,
+                    &mut cached_drone,
+                    &mut cached_mdx,
+                    &mut cached_htdemucs,
+                    &mut cached_adtof,
+                );
+            }
             WorkerJob::DecodeFile(path) => match decode_file(&path) {
                 Ok(audio) => {
                     let label = path
@@ -163,7 +290,9 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                             continue;
                         }
                         let model_path = store.model_path(ModelId::DroneV2Key);
-                        match DroneV2KeyDetector::load(&model_path, ProviderPreference::Auto, 1) {
+                        // Run the 0.44 MB drone-v2 model on CPU to avoid DirectML dynamic-Reshape errors.
+                        match DroneV2KeyDetector::load(&model_path, ProviderPreference::CpuOnly, 1)
+                        {
                             Ok(det) => cached_drone = Some(det),
                             Err(err) => {
                                 let _ = tx.send(WorkerEvent::Error(format_dsp_error(&err)));
@@ -320,61 +449,6 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                 }
                 Err(err) => {
                     let _ = tx.send(WorkerEvent::Error(format_dsp_error(&err)));
-                }
-            },
-            WorkerJob::DownloadModel { id, offline_mode } => {
-                store.set_offline_mode(offline_mode);
-                let Some(url) = model_spec(id).default_urls.first().copied() else {
-                    let _ = tx.send(WorkerEvent::Error(LocalizedError::new(
-                        "暂无自动下载地址",
-                        "Automatic download unavailable",
-                        "该模型槽位暂未固定下载链接，请使用“手动导入本地文件...”。",
-                        "No automatic download URL is configured for this model slot. Use 'Import Local File...'.",
-                    )));
-                    continue;
-                };
-                let tx_prog = tx.clone();
-                match store.download_with_resume(id, url, |progress| {
-                    let _ = tx_prog.send(WorkerEvent::DownloadProgress { id, progress });
-                }) {
-                    Ok(_) => {
-                        invalidate_cached_model(
-                            id,
-                            &mut cached_drone,
-                            &mut cached_mdx,
-                            &mut cached_htdemucs,
-                            &mut cached_adtof,
-                        );
-                        let _ = tx.send(WorkerEvent::ModelUpdated {
-                            id,
-                            status: store.status(id),
-                        });
-                    }
-                    Err(err) => {
-                        let _ = tx.send(WorkerEvent::ModelUpdated {
-                            id,
-                            status: store.status(id),
-                        });
-                        let _ = tx.send(WorkerEvent::Error(format_model_error(&err)));
-                    }
-                }
-            }
-            WorkerJob::ImportModel { id, src } => match store.import_local_file(id, &src) {
-                Ok(_) => {
-                    invalidate_cached_model(
-                        id,
-                        &mut cached_drone,
-                        &mut cached_mdx,
-                        &mut cached_htdemucs,
-                        &mut cached_adtof,
-                    );
-                    let _ = tx.send(WorkerEvent::ModelUpdated {
-                        id,
-                        status: store.status(id),
-                    });
-                }
-                Err(err) => {
-                    let _ = tx.send(WorkerEvent::Error(format_model_error(&err)));
                 }
             },
         }

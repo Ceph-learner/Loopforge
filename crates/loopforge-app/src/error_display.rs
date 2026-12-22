@@ -256,18 +256,36 @@ pub fn format_model_error(err: &ModelError) -> LocalizedError {
                 "Model slot '{model}' does not have a pinned SHA-256 digest yet and cannot be installed."
             ),
         ),
-        ModelError::DownloadFailed { model, detail, .. } => {
+        ModelError::DownloadFailed {
+            model,
+            detail,
+            has_partial,
+            ..
+        } => {
             let short = sanitize_technical_detail(detail);
-            LocalizedError::new(
-                "模型下载失败",
-                "Model download failed",
-                format!(
-                    "下载“{model}”中断（{short}）。已保留 .part 断点文件，恢复网络后点击下载可继续，也可改用手动导入。"
-                ),
-                format!(
-                    "Downloading '{model}' failed ({short}). Any partial .part file was kept for resume, or you can import a local copy manually."
-                ),
-            )
+            if *has_partial {
+                LocalizedError::new(
+                    "模型下载中断",
+                    "Model download interrupted",
+                    format!(
+                        "下载“{model}”中断（{short}）。已保留 .part 断点文件，恢复网络后点击下载可继续，也可点击“复制链接”用浏览器下载后手动导入。"
+                    ),
+                    format!(
+                        "Downloading '{model}' was interrupted ({short}). A partial .part file was kept for resume, or use 'Copy URL' and 'Import Local File...'."
+                    ),
+                )
+            } else {
+                LocalizedError::new(
+                    "模型下载失败",
+                    "Model download failed",
+                    format!(
+                        "连接“{model}”失败（{short}）。请检查网络或 Windows 系统代理设置，也可点击“复制链接”用浏览器 / 网盘下载后点击“手动导入本地文件...”。"
+                    ),
+                    format!(
+                        "Failed to connect for '{model}' ({short}). Check your network or system proxy settings, or click 'Copy URL' to download via browser and use 'Import Local File...'."
+                    ),
+                )
+            }
         }
         ModelError::InvalidModelId(id) => LocalizedError::new(
             "未知的模型标识",

@@ -31,6 +31,7 @@ pub enum ModelError {
         model: String,
         url: String,
         detail: String,
+        has_partial: bool,
     },
 
     #[error(

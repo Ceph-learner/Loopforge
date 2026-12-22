@@ -1,10 +1,11 @@
 use egui::{Align, Context, CornerRadius, Layout, ProgressBar, RichText, ScrollArea, Ui, Window};
+use loopforge_audio::{AudioProcessInfo, filter_processes};
 use loopforge_dsp::{KeyDetectorKind, SeparationModelKind};
-use loopforge_models::ModelStatus;
+use loopforge_models::{ModelId, ModelStatus};
 
 use crate::i18n::{Language, UiText, text_for};
 use crate::icons::{Icon, brand_mark_image};
-use crate::state::{LoopforgeUiState, SourceMode, UiCommand};
+use crate::state::{ActionBanner, BannerKind, LoopforgeUiState, SourceMode, UiCommand};
 use crate::theme::{DesignTokens, ThemeMode, apply_theme};
 use crate::widgets::{
     actionable_banner, card_frame, emphasized_card_frame, icon_button, numeric_input_frame,
@@ -125,30 +126,33 @@ fn render_top_bar(
             if secondary_button(ui, t, tx.models_btn, true).clicked() {
                 state.show_model_manager = !state.show_model_manager;
             }
-
-            let offline_label = if state.offline_mode {
-                tx.offline_on
-            } else {
-                tx.offline_off
-            };
-            let offline_fg = if state.offline_mode {
-                t.warn
-            } else {
-                t.text_muted
-            };
-            let offline_btn =
-                egui::Button::new(RichText::new(offline_label).size(12.0).color(offline_fg))
-                    .fill(t.bg_elevated)
-                    .stroke(egui::Stroke::new(
-                        1.0,
-                        if state.offline_mode { t.warn } else { t.border },
-                    ))
-                    .corner_radius(CornerRadius::same(t.radius_sm));
-            if ui.add(offline_btn).on_hover_text(tx.offline_tip).clicked() {
-                cmds.push(UiCommand::ToggleOfflineMode);
-            }
         });
     });
+}
+
+fn format_mm_ss_tenths(secs: f32) -> String {
+    let clamped = secs.max(0.0);
+    let mins = (clamped / 60.0).floor() as u32;
+    let rem = clamped - mins as f32 * 60.0;
+    format!("{mins:02}:{rem:04.1}")
+}
+
+fn format_process_label(p: &AudioProcessInfo, tx: &UiText) -> String {
+    if p.is_active_audio {
+        format!("🔊 {} (PID {} · {})", p.name, p.pid, tx.audio_active_tag)
+    } else if p.has_audio_session {
+        format!("♪ {} (PID {} · {})", p.name, p.pid, tx.audio_session_tag)
+    } else if p.child_count > 0 {
+        format!(
+            "{} (PID {} · {} {})",
+            p.name,
+            p.pid,
+            p.child_count + 1,
+            tx.procs_count_suffix
+        )
+    } else {
+        format!("{} (PID {})", p.name, p.pid)
+    }
 }
 
 fn render_source_controls(
@@ -161,6 +165,7 @@ fn render_source_controls(
     card_frame(t).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(tx.source_label).color(t.text_muted).strong());
+            let prev_mode = state.source_mode;
             egui::ComboBox::from_id_salt("source_mode_combo")
                 .selected_text(match state.source_mode {
                     SourceMode::OfflineFile => tx.src_offline_file,
@@ -191,21 +196,47 @@ fn render_source_controls(
                     );
                 });
 
+            if state.source_mode == SourceMode::ProcessLoopback
+                && prev_mode != SourceMode::ProcessLoopback
+                && state.processes.is_empty()
+            {
+                cmds.push(UiCommand::RefreshProcesses);
+            }
+
             if state.source_mode == SourceMode::ProcessLoopback {
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.process_search)
+                        .desired_width(130.0)
+                        .hint_text(tx.search_process_hint),
+                );
+                let filtered = filter_processes(
+                    &state.processes,
+                    &state.process_search,
+                    state.show_system_processes,
+                );
                 let selected_text = state
                     .selected_pid
                     .and_then(|pid| state.processes.iter().find(|p| p.pid == pid))
-                    .map(|p| format!("{} ({})", p.name, p.pid))
+                    .map(|p| format_process_label(p, tx))
                     .unwrap_or_else(|| tx.select_process.to_string());
                 egui::ComboBox::from_id_salt("proc_combo")
                     .selected_text(selected_text)
+                    .width(240.0)
                     .show_ui(ui, |ui| {
-                        for proc_info in &state.processes {
-                            ui.selectable_value(
-                                &mut state.selected_pid,
-                                Some(proc_info.pid),
-                                format!("{} ({})", proc_info.name, proc_info.pid),
+                        if filtered.is_empty() {
+                            ui.label(
+                                RichText::new(tx.no_matching_proc)
+                                    .size(11.5)
+                                    .color(t.text_muted),
                             );
+                        } else {
+                            for proc_info in &filtered {
+                                ui.selectable_value(
+                                    &mut state.selected_pid,
+                                    Some(proc_info.pid),
+                                    format_process_label(proc_info, tx),
+                                );
+                            }
                         }
                     });
                 if icon_button(ui, t, Icon::RefreshCw, 14.0, !state.is_capturing)
@@ -214,6 +245,7 @@ fn render_source_controls(
                 {
                     cmds.push(UiCommand::RefreshProcesses);
                 }
+                ui.checkbox(&mut state.show_system_processes, tx.show_system_procs);
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -238,6 +270,15 @@ fn render_source_controls(
                             if ui.add(stop_btn).clicked() {
                                 cmds.push(UiCommand::StopCapture);
                             }
+                            let timer_label =
+                                format!("● {}", format_mm_ss_tenths(state.capture_wall_secs));
+                            status_pill(
+                                ui,
+                                t,
+                                &timer_label,
+                                t.danger,
+                                t.danger.gamma_multiply(0.14),
+                            );
                         } else if primary_button(ui, t, tx.start_capture_btn, !busy).clicked() {
                             cmds.push(UiCommand::StartCapture);
                         }
@@ -246,6 +287,15 @@ fn render_source_controls(
             });
         });
     });
+}
+
+fn format_peak_readout(peak: f32, tx: &UiText) -> String {
+    if peak < 1e-4 {
+        format!("{} ({})", tx.peak_label, tx.silence_label)
+    } else {
+        let db = 20.0 * peak.log10();
+        format!("{} {db:.1} dB", tx.peak_label)
+    }
 }
 
 fn render_waveform_card(
@@ -273,23 +323,47 @@ fn render_waveform_card(
         ui.add_space(t.space_xs);
 
         // Intentionally use international SI / audio-engineering unit abbreviations (`s`, `Hz`, `ch`).
-        let meta = match (&state.audio_label, state.sample_rate, state.channels) {
-            (Some(label), Some(sr), Some(ch)) => {
-                format!(
-                    "{label}  •  {:.2} s  •  {sr} Hz  •  {ch} ch",
-                    state.duration_secs
-                )
+        let meta = if state.is_capturing {
+            let sr = if state.capture_sample_rate > 0 {
+                state.capture_sample_rate
+            } else {
+                48_000
+            };
+            format!(
+                "{}  •  {}  •  {sr} Hz  •  2 ch",
+                tx.capturing_hint,
+                format_mm_ss_tenths(state.capture_wall_secs)
+            )
+        } else {
+            match (&state.audio_label, state.sample_rate, state.channels) {
+                (Some(label), Some(sr), Some(ch)) => {
+                    format!(
+                        "{label}  •  {:.2} s  •  {sr} Hz  •  {ch} ch  •  {}",
+                        state.duration_secs,
+                        format_peak_readout(state.audio_peak, tx)
+                    )
+                }
+                _ => tx.no_audio_meta.to_string(),
             }
-            _ => tx.no_audio_meta.to_string(),
         };
         ui.label(RichText::new(meta).size(11.5).color(t.text_muted));
         ui.add_space(t.space_sm);
-        let hint = if state.is_capturing {
-            tx.capturing_hint
+
+        let (peaks, hint) = if state.is_capturing {
+            (state.capture_peaks_live.as_slice(), tx.capturing_hint)
         } else {
-            tx.waveform_empty_hint
+            (state.waveform_peaks.as_slice(), tx.waveform_empty_hint)
         };
-        waveform_view(ui, t, &state.waveform_peaks, state.live_peak, hint);
+        waveform_view(ui, t, peaks, state.live_peak, hint);
+
+        if state.is_capturing && state.capture_wall_secs > 3.0 && state.capture_max_peak < 0.001 {
+            ui.add_space(t.space_xs);
+            ui.label(
+                RichText::new(tx.capture_silent_hint)
+                    .size(11.5)
+                    .color(t.warn),
+            );
+        }
     });
 }
 
@@ -407,6 +481,16 @@ fn render_stems_card(
     state: &mut LoopforgeUiState,
     cmds: &mut Vec<UiCommand>,
 ) {
+    let required_model_id = match state.separation_model {
+        SeparationModelKind::MdxNet2Stem => ModelId::MdxNet2Stem,
+        SeparationModelKind::HtDemucs6s => ModelId::HtDemucs6s,
+    };
+    let model_ready = state
+        .model_rows
+        .iter()
+        .find(|r| r.id == required_model_id)
+        .is_some_and(|r| matches!(r.status, ModelStatus::Ready { .. }));
+
     emphasized_card_frame(t).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(
@@ -449,6 +533,23 @@ fn render_stems_card(
             SeparationModelKind::HtDemucs6s => tx.stems_desc_6,
         };
         ui.label(RichText::new(desc).size(11.5).color(t.text_muted));
+
+        if !model_ready {
+            ui.add_space(t.space_xs);
+            ui.horizontal_wrapped(|ui| {
+                status_pill(
+                    ui,
+                    t,
+                    tx.model_not_ready_tag,
+                    t.warn,
+                    t.warn.gamma_multiply(0.14),
+                );
+                if secondary_button(ui, t, tx.open_models_link, true).clicked() {
+                    cmds.push(UiCommand::OpenModelManager);
+                }
+            });
+        }
+
         if let Some((done, total)) = state.separation_progress {
             let (frac, label) = if total > 0 {
                 (
@@ -578,6 +679,10 @@ fn render_midi_card(
     });
 }
 
+fn format_bytes_mb(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
 fn render_model_manager_modal(
     ctx: &Context,
     t: &DesignTokens,
@@ -586,11 +691,30 @@ fn render_model_manager_modal(
     cmds: &mut Vec<UiCommand>,
 ) {
     let mut open = state.show_model_manager;
+    let mut copied_notice = false;
     Window::new(tx.modal_title)
         .open(&mut open)
+        .collapsible(false)
+        .movable(true)
         .resizable(true)
-        .default_width(700.0)
+        .default_size([720.0, 480.0])
+        .min_size([520.0, 300.0])
+        .max_height(560.0)
         .show(ctx, |ui| {
+            if let Some(banner) = state.model_modal_banner.clone()
+                && actionable_banner(ui, t, &banner)
+            {
+                cmds.push(UiCommand::DismissModelBanner);
+            }
+            if state.model_modal_banner.is_some() {
+                ui.add_space(t.space_xs);
+            }
+
+            let mut offline = state.offline_mode;
+            if ui.checkbox(&mut offline, tx.offline_modal_label).changed() {
+                cmds.push(UiCommand::ToggleOfflineMode);
+            }
+
             ui.label(
                 RichText::new(format!(
                     "{}{}",
@@ -598,97 +722,146 @@ fn render_model_manager_modal(
                     state.models_dir.display()
                 ))
                 .monospace()
-                .size(12.0)
+                .size(11.5)
                 .color(t.text_muted),
             );
             ui.label(
                 RichText::new(tx.modal_hash_note)
-                    .size(12.0)
+                    .size(11.5)
                     .color(t.text_muted),
             );
             ui.add_space(t.space_sm);
 
-            for row in &state.model_rows {
-                card_frame(t).show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(&row.display_name)
-                                .color(t.text_strong)
-                                .strong(),
-                        );
-                        let (lic_fg, lic_bg, lic_tag) = if row.commercial_use_allowed {
-                            (
-                                t.ok,
-                                t.ok.gamma_multiply(0.14),
-                                format!("{} · {}", row.license_name, tx.lic_commercial_ok),
-                            )
-                        } else {
-                            (
-                                t.warn,
-                                t.warn.gamma_multiply(0.14),
-                                format!("{} · {}", row.license_name, tx.lic_non_commercial),
-                            )
-                        };
-                        status_pill(ui, t, &lic_tag, lic_fg, lic_bg);
-                    });
-                    ui.label(RichText::new(&row.role).size(12.0).color(t.text_muted));
-                    let hash_text = row
-                        .expected_sha256_prefix
-                        .as_deref()
-                        .map(|h| format!("SHA-256: {h}…"))
-                        .unwrap_or_else(|| tx.hash_pending.to_string());
-                    let status_meta = match &row.status {
-                        ModelStatus::Ready { .. } => (tx.status_ready, t.ok),
-                        ModelStatus::PartialDownload { .. } => (tx.status_partial, t.warn),
-                        ModelStatus::Corrupted { .. } => (tx.status_corrupted, t.danger),
-                        ModelStatus::NotInstalled => (tx.status_not_installed, t.text_muted),
-                        ModelStatus::UnconfiguredSlot => (tx.status_optional, t.text_muted),
-                    };
-                    ui.horizontal_wrapped(|ui| {
-                        status_pill(
-                            ui,
-                            t,
-                            status_meta.0,
-                            status_meta.1,
-                            status_meta.1.gamma_multiply(0.14),
-                        );
-                        ui.label(
-                            RichText::new(hash_text)
-                                .monospace()
-                                .size(11.0)
-                                .color(t.text_muted),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let can_import = row.expected_sha256_prefix.is_some();
-                            if secondary_button(ui, t, tx.import_local_btn, can_import).clicked() {
-                                cmds.push(UiCommand::ImportModelFile(row.id));
-                            }
-                            let can_download =
-                                !state.offline_mode && row.has_download_url && can_import;
-                            if secondary_button(ui, t, tx.download_btn, can_download)
-                                .on_disabled_hover_text(if state.offline_mode {
-                                    tx.download_disabled_offline
+            ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    for row in &state.model_rows {
+                        card_frame(t).show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(&row.display_name)
+                                        .color(t.text_strong)
+                                        .strong(),
+                                );
+                                let (lic_fg, lic_bg, lic_tag) = if row.commercial_use_allowed {
+                                    (
+                                        t.ok,
+                                        t.ok.gamma_multiply(0.14),
+                                        format!("{} · {}", row.license_name, tx.lic_commercial_ok),
+                                    )
                                 } else {
-                                    tx.download_disabled_unconfigured
-                                })
-                                .clicked()
-                            {
-                                cmds.push(UiCommand::DownloadModel(row.id));
+                                    (
+                                        t.warn,
+                                        t.warn.gamma_multiply(0.14),
+                                        format!("{} · {}", row.license_name, tx.lic_non_commercial),
+                                    )
+                                };
+                                status_pill(ui, t, &lic_tag, lic_fg, lic_bg);
+                            });
+                            ui.label(RichText::new(&row.role).size(11.5).color(t.text_muted));
+                            let hash_text = row
+                                .expected_sha256_prefix
+                                .as_deref()
+                                .map(|h| format!("SHA-256: {h}…"))
+                                .unwrap_or_else(|| tx.hash_pending.to_string());
+                            let status_meta = match &row.status {
+                                ModelStatus::Ready { .. } => (tx.status_ready, t.ok),
+                                ModelStatus::PartialDownload { .. } => (tx.status_partial, t.warn),
+                                ModelStatus::Corrupted { .. } => (tx.status_corrupted, t.danger),
+                                ModelStatus::NotInstalled => {
+                                    (tx.status_not_installed, t.text_muted)
+                                }
+                                ModelStatus::UnconfiguredSlot => (tx.status_optional, t.text_muted),
+                            };
+                            ui.horizontal_wrapped(|ui| {
+                                status_pill(
+                                    ui,
+                                    t,
+                                    status_meta.0,
+                                    status_meta.1,
+                                    status_meta.1.gamma_multiply(0.14),
+                                );
+                                ui.label(
+                                    RichText::new(hash_text)
+                                        .monospace()
+                                        .size(11.0)
+                                        .color(t.text_muted),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let can_import =
+                                        row.expected_sha256_prefix.is_some() && !row.is_downloading;
+                                    if secondary_button(ui, t, tx.import_local_btn, can_import)
+                                        .clicked()
+                                    {
+                                        cmds.push(UiCommand::ImportModelFile(row.id));
+                                    }
+                                    if let Some(url) = &row.download_url
+                                        && secondary_button(ui, t, tx.copy_url_btn, true).clicked()
+                                    {
+                                        ctx.copy_text(url.clone());
+                                        copied_notice = true;
+                                    }
+                                    if row.is_downloading {
+                                        secondary_button(ui, t, tx.downloading_btn, false);
+                                        ui.spinner();
+                                    } else {
+                                        let can_download = !state.offline_mode
+                                            && row.has_download_url
+                                            && row.expected_sha256_prefix.is_some();
+                                        if secondary_button(ui, t, tx.download_btn, can_download)
+                                            .on_disabled_hover_text(if state.offline_mode {
+                                                tx.download_disabled_offline
+                                            } else {
+                                                tx.download_disabled_unconfigured
+                                            })
+                                            .clicked()
+                                        {
+                                            cmds.push(UiCommand::DownloadModel(row.id));
+                                        }
+                                    }
+                                });
+                            });
+                            if row.is_downloading || row.active_progress.is_some() {
+                                let (frac, text) = match row.active_progress {
+                                    Some(prog) => {
+                                        let frac = prog
+                                            .total_bytes
+                                            .filter(|&tot| tot > 0)
+                                            .map(|tot| {
+                                                (prog.downloaded_bytes as f32 / tot as f32)
+                                                    .clamp(0.0, 1.0)
+                                            })
+                                            .unwrap_or(0.0);
+                                        let text = if prog.downloaded_bytes == 0 {
+                                            tx.connecting_label.to_string()
+                                        } else if let Some(tot) = prog.total_bytes {
+                                            format!(
+                                                "{} / {}",
+                                                format_bytes_mb(prog.downloaded_bytes),
+                                                format_bytes_mb(tot)
+                                            )
+                                        } else {
+                                            format_bytes_mb(prog.downloaded_bytes)
+                                        };
+                                        (frac, text)
+                                    }
+                                    None => (0.0, tx.connecting_label.to_string()),
+                                };
+                                ui.add_space(t.space_xs);
+                                ui.add(ProgressBar::new(frac).text(text));
                             }
                         });
-                    });
-                    if let Some(prog) = row.active_progress {
-                        let frac = prog
-                            .total_bytes
-                            .filter(|&tot| tot > 0)
-                            .map(|tot| prog.downloaded_bytes as f32 / tot as f32)
-                            .unwrap_or(0.0);
-                        ui.add(ProgressBar::new(frac.clamp(0.0, 1.0)).show_percentage());
+                        ui.add_space(t.space_xs);
                     }
                 });
-                ui.add_space(t.space_xs);
-            }
         });
+    if copied_notice {
+        state.model_modal_banner = Some(ActionBanner {
+            kind: BannerKind::Info,
+            title: tx.url_copied_title.to_string(),
+            detail: tx.url_copied_detail.to_string(),
+        });
+    }
     state.show_model_manager = open;
 }
 
@@ -705,6 +878,9 @@ fn render_status_bar(ui: &mut Ui, t: &DesignTokens, tx: &UiText, state: &Loopfor
             tx.runtime_missing_label
         };
         status_pill(ui, t, label, dot_color, dot_color.gamma_multiply(0.14));
+        if state.offline_mode {
+            status_pill(ui, t, tx.offline_badge, t.warn, t.warn.gamma_multiply(0.14));
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
                 RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))

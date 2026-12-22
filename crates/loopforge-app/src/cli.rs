@@ -193,7 +193,8 @@ fn cmd_detect_key(args: &[String]) -> Result<(), String> {
 
     let audio = decode_file(&PathBuf::from(&args[0])).map_err(|e| e.to_string())?;
     let model_path = store.model_path(ModelId::DroneV2Key);
-    let mut detector = DroneV2KeyDetector::load(&model_path, ProviderPreference::Auto, 1)
+    // Run the 0.44 MB drone-v2 model on CPU to avoid DirectML dynamic-Reshape incompatibilities.
+    let mut detector = DroneV2KeyDetector::load(&model_path, ProviderPreference::CpuOnly, 1)
         .map_err(|e| e.to_string())?;
     let result = detector.detect(&audio).map_err(|e| e.to_string())?;
     println!("{}", serde_json::to_string_pretty(&result).unwrap());

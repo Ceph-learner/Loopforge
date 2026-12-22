@@ -188,7 +188,10 @@ fn current_env() -> Result<&'static Environment, InferenceError> {
 /// via `PhantomData<*const ()>` and additionally verifies the owning `ThreadId` at runtime.
 pub struct ManagedSession {
     session: Session,
+    model_path: PathBuf,
     provider_preference: ProviderPreference,
+    intra_threads: usize,
+    using_cpu_fallback: bool,
     owner_thread: ThreadId,
     _not_send_sync: PhantomData<*const ()>,
 }
@@ -248,7 +251,10 @@ impl ManagedSession {
 
         Ok(Self {
             session,
+            model_path: model_path.to_path_buf(),
             provider_preference: preference,
+            intra_threads: threads,
+            using_cpu_fallback: preference == ProviderPreference::CpuOnly,
             owner_thread: thread::current().id(),
             _not_send_sync: PhantomData,
         })
@@ -258,8 +264,38 @@ impl ManagedSession {
         self.provider_preference
     }
 
+    pub fn is_using_cpu_fallback(&self) -> bool {
+        self.using_cpu_fallback
+    }
+
     pub fn owner_thread(&self) -> ThreadId {
         self.owner_thread
+    }
+
+    /// Reload the underlying ONNX session strictly on CPU when a GPU execution provider fails
+    /// at runtime (e.g. DirectML failing on a dynamic `Reshape` node).
+    /// Returns `Ok(true)` if the session was switched to CPU, or `Ok(false)` if already on CPU.
+    pub fn fallback_to_cpu(&mut self) -> Result<bool, InferenceError> {
+        assert_eq!(
+            thread::current().id(),
+            self.owner_thread,
+            "ManagedSession must only be accessed from the thread that created it"
+        );
+        if self.using_cpu_fallback {
+            return Ok(false);
+        }
+        let reloaded = Self::load(
+            &self.model_path,
+            ProviderPreference::CpuOnly,
+            self.intra_threads,
+        )?;
+        self.session = reloaded.session;
+        self.using_cpu_fallback = true;
+        tracing::warn!(
+            "Reloaded ONNX session '{}' on CPU execution provider after GPU execution failure",
+            self.model_path.display()
+        );
+        Ok(true)
     }
 
     pub fn session_mut(&mut self) -> &mut Session {

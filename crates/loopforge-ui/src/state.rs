@@ -43,6 +43,8 @@ pub struct ModelRowState {
     pub commercial_use_allowed: bool,
     pub expected_sha256_prefix: Option<String>,
     pub has_download_url: bool,
+    pub download_url: Option<String>,
+    pub is_downloading: bool,
     pub status: ModelStatus,
     pub active_progress: Option<DownloadProgress>,
 }
@@ -56,9 +58,16 @@ pub struct LoopforgeUiState {
     pub offline_mode: bool,
     pub source_mode: SourceMode,
     pub processes: Vec<AudioProcessInfo>,
+    pub process_search: String,
+    pub show_system_processes: bool,
     pub selected_pid: Option<u32>,
     pub is_capturing: bool,
     pub live_peak: f32,
+    pub capture_wall_secs: f32,
+    pub capture_audio_secs: f32,
+    pub capture_sample_rate: u32,
+    pub capture_peaks_live: Vec<(f32, f32)>,
+    pub capture_max_peak: f32,
     pub busy_label: Option<String>,
 
     // Loaded audio metadata & waveform envelope
@@ -66,6 +75,7 @@ pub struct LoopforgeUiState {
     pub sample_rate: Option<u32>,
     pub channels: Option<u16>,
     pub duration_secs: f32,
+    pub audio_peak: f32,
     pub waveform_peaks: Vec<(f32, f32)>,
 
     // Key detection
@@ -87,6 +97,7 @@ pub struct LoopforgeUiState {
     // Model manager modal
     pub models_dir: PathBuf,
     pub show_model_manager: bool,
+    pub model_modal_banner: Option<ActionBanner>,
     pub model_rows: Vec<ModelRowState>,
 
     // Runtime diagnostics
@@ -110,6 +121,8 @@ impl Default for LoopforgeUiState {
                     loopforge_models::HashPolicy::PendingVerification => None,
                 },
                 has_download_url: !spec.default_urls.is_empty(),
+                download_url: spec.default_urls.first().map(|u| (*u).to_string()),
+                is_downloading: false,
                 status: ModelStatus::NotInstalled,
                 active_progress: None,
             })
@@ -122,14 +135,22 @@ impl Default for LoopforgeUiState {
             offline_mode: false,
             source_mode: SourceMode::OfflineFile,
             processes: Vec::new(),
+            process_search: String::new(),
+            show_system_processes: false,
             selected_pid: None,
             is_capturing: false,
             live_peak: 0.0,
+            capture_wall_secs: 0.0,
+            capture_audio_secs: 0.0,
+            capture_sample_rate: 48_000,
+            capture_peaks_live: Vec::new(),
+            capture_max_peak: 0.0,
             busy_label: None,
             audio_label: None,
             sample_rate: None,
             channels: None,
             duration_secs: 0.0,
+            audio_peak: 0.0,
             waveform_peaks: Vec::new(),
             key_detector_kind: KeyDetectorKind::DroneV2,
             key_result: None,
@@ -147,6 +168,7 @@ impl Default for LoopforgeUiState {
             bass_note_count: None,
             models_dir: PathBuf::from("<unresolved>"),
             show_model_manager: false,
+            model_modal_banner: None,
             model_rows,
             runtime_available: false,
             runtime_summary: "ONNX Runtime not checked yet".to_string(),
@@ -161,6 +183,7 @@ pub enum UiCommand {
     ToggleLanguage,
     ToggleTheme,
     ToggleOfflineMode,
+    OpenModelManager,
     RefreshProcesses,
     OpenAudioFile,
     StartCapture,
@@ -178,4 +201,5 @@ pub enum UiCommand {
     DownloadModel(ModelId),
     ImportModelFile(ModelId),
     DismissBanner,
+    DismissModelBanner,
 }

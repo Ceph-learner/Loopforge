@@ -817,31 +817,53 @@ impl MdxNet2StemSeparator {
             }
         }
 
-        let input_tensor = ort::value::TensorRef::from_array_view(&spek).map_err(|err| {
-            InferenceError::execution_failed("MDX-Net input tensor creation", err)
-        })?;
-        let outputs = self
-            .session
-            .session_mut()
-            .run(ort::inputs![self.input_name.as_str() => input_tensor])
-            .map_err(|err| InferenceError::execution_failed("MDX-Net stem separation", err))?;
-        let (shape, values) = outputs[self.output_name.as_str()]
-            .try_extract_tensor::<f32>()
-            .map_err(|err| InferenceError::execution_failed("MDX-Net output extraction", err))?;
         let expected_shape = [1_i64, 4, self.config.dim_f as i64, self.config.dim_t as i64];
-        if shape.as_ref() != expected_shape {
-            return Err(DspError::Inference(InferenceError::invalid_shape(
-                "MDX-Net spectrum output",
-                format_tensor_shape(&expected_shape),
-                format_tensor_shape(shape.as_ref()),
-            )));
-        }
+        let pred_values = {
+            let mut retried_cpu = false;
+            loop {
+                let run_res = (|| -> Result<Vec<f32>, InferenceError> {
+                    let input_tensor =
+                        ort::value::TensorRef::from_array_view(&spek).map_err(|err| {
+                            InferenceError::execution_failed("MDX-Net input tensor creation", err)
+                        })?;
+                    let outputs = self
+                        .session
+                        .session_mut()
+                        .run(ort::inputs![self.input_name.as_str() => input_tensor])
+                        .map_err(|err| {
+                            InferenceError::execution_failed("MDX-Net stem separation", err)
+                        })?;
+                    let (shape, values) = outputs[self.output_name.as_str()]
+                        .try_extract_tensor::<f32>()
+                        .map_err(|err| {
+                            InferenceError::execution_failed("MDX-Net output extraction", err)
+                        })?;
+                    if shape.as_ref() != expected_shape {
+                        return Err(InferenceError::invalid_shape(
+                            "MDX-Net spectrum output",
+                            format_tensor_shape(&expected_shape),
+                            format_tensor_shape(shape.as_ref()),
+                        ));
+                    }
+                    Ok(values.to_vec())
+                })();
+                match run_res {
+                    Ok(vals) => break vals,
+                    Err(err)
+                        if !retried_cpu
+                            && matches!(err, InferenceError::ExecutionFailed { .. })
+                            && self.session.fallback_to_cpu().unwrap_or(false) =>
+                    {
+                        retried_cpu = true;
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        };
 
-        let pred_spec = Array4::from_shape_vec(
-            (1, 4, self.config.dim_f, self.config.dim_t),
-            values.to_vec(),
-        )
-        .map_err(|err| DspError::ProcessingFailed(err.to_string()))?;
+        let pred_spec =
+            Array4::from_shape_vec((1, 4, self.config.dim_f, self.config.dim_t), pred_values)
+                .map_err(|err| DspError::ProcessingFailed(err.to_string()))?;
 
         mdx_istft_chunk(&pred_spec, &self.config)
     }
@@ -1084,22 +1106,37 @@ impl HtDemucs6sSeparator {
 
     fn run_segment(&mut self, chunk: &AudioBuffer) -> Result<Vec<AudioBuffer>, DspError> {
         let input = pack_htdemucs_chunk(chunk)?;
-        let input_tensor = ort::value::TensorRef::from_array_view(&input).map_err(|err| {
-            InferenceError::execution_failed("htdemucs_6s input tensor creation", err)
-        })?;
-        let outputs = self
-            .session
-            .session_mut()
-            .run(ort::inputs![self.input_name.as_str() => input_tensor])
-            .map_err(|err| {
-                InferenceError::execution_failed("htdemucs_6s 6-stem separation", err)
-            })?;
-        let (shape, values) = outputs[self.output_name.as_str()]
-            .try_extract_tensor::<f32>()
-            .map_err(|err| {
-                InferenceError::execution_failed("htdemucs_6s output extraction", err)
-            })?;
-        unpack_htdemucs_output(shape.as_ref(), values, HTDEMUCS_6S_SAMPLE_RATE)
+        let mut retried_cpu = false;
+        loop {
+            let run_res = (|| -> Result<Vec<AudioBuffer>, DspError> {
+                let input_tensor =
+                    ort::value::TensorRef::from_array_view(&input).map_err(|err| {
+                        InferenceError::execution_failed("htdemucs_6s input tensor creation", err)
+                    })?;
+                let outputs = self
+                    .session
+                    .session_mut()
+                    .run(ort::inputs![self.input_name.as_str() => input_tensor])
+                    .map_err(|err| {
+                        InferenceError::execution_failed("htdemucs_6s 6-stem separation", err)
+                    })?;
+                let (shape, values) = outputs[self.output_name.as_str()]
+                    .try_extract_tensor::<f32>()
+                    .map_err(|err| {
+                        InferenceError::execution_failed("htdemucs_6s output extraction", err)
+                    })?;
+                unpack_htdemucs_output(shape.as_ref(), values, HTDEMUCS_6S_SAMPLE_RATE)
+            })();
+            match run_res {
+                Ok(stems) => return Ok(stems),
+                Err(DspError::Inference(InferenceError::ExecutionFailed { .. }))
+                    if !retried_cpu && self.session.fallback_to_cpu().unwrap_or(false) =>
+                {
+                    retried_cpu = true;
+                }
+                Err(err) => return Err(err),
+            }
+        }
     }
 }
 

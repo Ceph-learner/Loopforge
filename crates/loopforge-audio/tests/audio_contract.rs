@@ -1,11 +1,12 @@
+use std::collections::HashSet;
 use std::f32::consts::TAU;
 use std::fs;
 use std::thread;
 use std::time::Duration;
 
 use loopforge_audio::{
-    AudioBuffer, AudioError, CaptureHandle, CaptureTarget, decode_file, read_wav, resample_buffer,
-    write_wav_f32, write_wav_i16,
+    AudioBuffer, AudioError, CaptureHandle, CaptureTarget, decode_file, filter_processes,
+    rank_and_group_processes, read_wav, resample_buffer, write_wav_f32, write_wav_i16,
 };
 
 fn sine_stereo(freq_hz: f32, sample_rate: u32, secs: f32) -> AudioBuffer {
@@ -121,6 +122,9 @@ fn simulated_capture_stop_join_and_export_wav() {
     .unwrap();
     thread::sleep(Duration::from_millis(120));
     assert!(handle.live_peak() > 0.1);
+    assert_eq!(handle.sample_rate(), 48_000);
+    assert!(handle.wall_elapsed_secs() >= 0.08);
+    assert!(handle.captured_secs() > 0.02);
     let audio = handle.stop().unwrap();
     assert!(audio.frame_count() > 1000);
 
@@ -129,4 +133,43 @@ fn simulated_capture_stop_join_and_export_wav() {
     let reloaded = read_wav(&out).unwrap();
     assert_eq!(reloaded.sample_rate, 48_000);
     assert_eq!(reloaded.frame_count(), audio.frame_count());
+}
+
+#[test]
+fn process_ranking_prioritizes_active_audio_collapses_trees_and_filters_system_noise() {
+    let raw = vec![
+        (100, Some(4), "svchost.exe".to_string()),
+        (101, Some(4), "svchost.exe".to_string()),
+        (200, Some(4), "chrome.exe".to_string()),
+        (201, Some(200), "chrome.exe".to_string()),
+        (202, Some(201), "chrome.exe".to_string()),
+        (800, Some(4), "QQMusic.exe".to_string()),
+        (8042, Some(800), "QQMusic.exe".to_string()),
+        (900, Some(4), "notepad.exe".to_string()),
+        (1200, Some(4), "audiodg.exe".to_string()),
+    ];
+    let active: HashSet<u32> = [8042].into_iter().collect();
+    let inactive: HashSet<u32> = [200].into_iter().collect();
+
+    let ranked = rank_and_group_processes(&raw, &active, &inactive);
+    assert_eq!(ranked[0].pid, 8042);
+    assert!(ranked[0].is_active_audio && ranked[0].has_audio_session);
+    assert_eq!(ranked[1].pid, 200);
+    assert!(ranked[1].has_audio_session && !ranked[1].is_active_audio);
+    assert_eq!(ranked[1].child_count, 2);
+
+    // Without query or include_system, silent system daemons are hidden while audio sessions stay.
+    let default_filtered = filter_processes(&ranked, "", false);
+    assert!(!default_filtered.iter().any(|p| p.name == "svchost.exe"));
+    assert!(default_filtered.iter().any(|p| p.pid == 8042));
+    assert!(default_filtered.iter().any(|p| p.name == "notepad.exe"));
+
+    // Search matches case-insensitively by name or PID even for hidden system daemons.
+    let qq_only = filter_processes(&ranked, "qq", false);
+    assert!(qq_only.iter().all(|p| p.name == "QQMusic.exe"));
+    assert_eq!(qq_only[0].pid, 8042);
+
+    let pid_match = filter_processes(&ranked, "1200", false);
+    assert_eq!(pid_match.len(), 1);
+    assert_eq!(pid_match[0].name, "audiodg.exe");
 }

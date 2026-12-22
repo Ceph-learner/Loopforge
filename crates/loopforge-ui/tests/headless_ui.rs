@@ -81,6 +81,46 @@ fn headless_egui_renders_bilingual_dark_and_light_themes_without_panic() {
             assert!(cmds.is_empty());
         });
         out.textures_delta.clear();
+
+        // Active process-loopback capture with search query and downloading model modal banner
+        state.source_mode = loopforge_ui::SourceMode::ProcessLoopback;
+        state.processes = vec![loopforge_audio::AudioProcessInfo {
+            pid: 8042,
+            name: "QQMusic.exe".to_string(),
+            has_audio_session: true,
+            is_active_audio: true,
+            child_count: 3,
+            is_system: false,
+        }];
+        state.process_search = "qq".to_string();
+        state.is_capturing = true;
+        state.capture_wall_secs = 12.4;
+        state.capture_sample_rate = 48_000;
+        state.capture_peaks_live = vec![(-0.2, 0.2), (-0.5, 0.5), (0.0, 0.0)];
+        state.model_modal_banner = Some(ActionBanner {
+            kind: BannerKind::Info,
+            title: "Info".to_string(),
+            detail: "Modal status message".to_string(),
+        });
+        if let Some(row) = state.model_rows.get_mut(1) {
+            row.is_downloading = true;
+            row.active_progress = Some(loopforge_models::DownloadProgress {
+                downloaded_bytes: 12 * 1024 * 1024,
+                total_bytes: Some(64 * 1024 * 1024),
+            });
+        }
+        let mut out = ctx.run_ui(input.clone(), |ui| {
+            let cmds = render_root(ui, &mut state);
+            assert!(cmds.is_empty());
+        });
+        out.textures_delta.clear();
+        state.is_capturing = false;
+        state.source_mode = loopforge_ui::SourceMode::OfflineFile;
+        state.model_modal_banner = None;
+        if let Some(row) = state.model_rows.get_mut(1) {
+            row.is_downloading = false;
+            row.active_progress = None;
+        }
     }
 }
 

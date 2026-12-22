@@ -233,26 +233,48 @@ impl DroneV2KeyDetector {
             }
         }
 
-        let tensor = ort::value::TensorRef::from_array_view(&input).map_err(|err| {
-            InferenceError::execution_failed("drone-v2 input tensor creation", err)
-        })?;
-        let outputs = self
-            .session
-            .session_mut()
-            .run(ort::inputs!["features" => tensor])
-            .map_err(|err| InferenceError::execution_failed("drone-v2 key detection", err))?;
-        let (shape, logits) = outputs["logits"]
-            .try_extract_tensor::<f32>()
-            .map_err(|err| InferenceError::execution_failed("drone-v2 output extraction", err))?;
-        if shape.as_ref() != [1, 24] || logits.len() != 24 {
-            return Err(DspError::Inference(InferenceError::invalid_shape(
-                "drone-v2 key logits",
-                "1 × 24",
-                format_tensor_shape(shape.as_ref()),
-            )));
-        }
-
-        let probs = softmax_24(logits);
+        let probs = {
+            let mut retried_cpu = false;
+            loop {
+                let run_res = (|| -> Result<[f32; 24], InferenceError> {
+                    let tensor = ort::value::TensorRef::from_array_view(&input).map_err(|err| {
+                        InferenceError::execution_failed("drone-v2 input tensor creation", err)
+                    })?;
+                    let outputs = self
+                        .session
+                        .session_mut()
+                        .run(ort::inputs!["features" => tensor])
+                        .map_err(|err| {
+                            InferenceError::execution_failed("drone-v2 key detection", err)
+                        })?;
+                    let (shape, logits) =
+                        outputs["logits"]
+                            .try_extract_tensor::<f32>()
+                            .map_err(|err| {
+                                InferenceError::execution_failed("drone-v2 output extraction", err)
+                            })?;
+                    if shape.as_ref() != [1, 24] || logits.len() != 24 {
+                        return Err(InferenceError::invalid_shape(
+                            "drone-v2 key logits",
+                            "1 × 24",
+                            format_tensor_shape(shape.as_ref()),
+                        ));
+                    }
+                    Ok(softmax_24(logits))
+                })();
+                match run_res {
+                    Ok(p) => break p,
+                    Err(err)
+                        if !retried_cpu
+                            && matches!(err, InferenceError::ExecutionFailed { .. })
+                            && self.session.fallback_to_cpu().unwrap_or(false) =>
+                    {
+                        retried_cpu = true;
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        };
         let mut ranked: Vec<(MusicalKey, f32)> = probs
             .iter()
             .enumerate()

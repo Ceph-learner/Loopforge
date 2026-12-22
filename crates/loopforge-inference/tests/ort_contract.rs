@@ -62,6 +62,11 @@ fn real_ort_loads_and_runs_drone_v2_when_runtime_available() {
     assert_eq!(shape.as_ref(), &[1, 24]);
     assert_eq!(values.len(), 24);
     assert!(values.iter().all(|v| v.is_finite()));
+
+    let mut cpu_managed = ManagedSession::load(&model_path, ProviderPreference::CpuOnly, 1)
+        .expect("failed to load drone-v2.onnx on CPU");
+    assert!(cpu_managed.is_using_cpu_fallback());
+    assert!(!cpu_managed.fallback_to_cpu().unwrap());
 }
 
 #[test]

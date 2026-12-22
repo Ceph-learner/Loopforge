@@ -250,22 +250,42 @@ impl ModelStore {
                 model: spec.id.as_str().to_string(),
             })?;
 
-        let client = Client::builder()
+        let part_path = self.part_path(id);
+        let final_path = self.model_path(id);
+        let existing_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        let has_partial = |p: &Path| fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false);
+
+        // Emit immediate feedback before any HEAD/GET network probe so the UI reacts instantly.
+        on_progress(DownloadProgress {
+            downloaded_bytes: existing_len,
+            total_bytes: spec.expected_bytes,
+        });
+
+        let head_client = Client::builder()
             .connect_timeout(Duration::from_secs(15))
-            .timeout(Duration::from_secs(300))
+            .timeout(Duration::from_secs(15))
             .build()
             .map_err(|err| ModelError::DownloadFailed {
                 model: spec.id.as_str().to_string(),
                 url: url.to_string(),
                 detail: err.to_string(),
+                has_partial: has_partial(&part_path),
             })?;
 
-        let part_path = self.part_path(id);
-        let final_path = self.model_path(id);
+        let client = Client::builder()
+            .connect_timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(1800))
+            .build()
+            .map_err(|err| ModelError::DownloadFailed {
+                model: spec.id.as_str().to_string(),
+                url: url.to_string(),
+                detail: err.to_string(),
+                has_partial: has_partial(&part_path),
+            })?;
 
         // Probe Content-Length via HEAD when available; track it separately from registry estimate.
         let mut head_content_length: Option<u64> = None;
-        if let Ok(head_resp) = client.head(url).send()
+        if let Ok(head_resp) = head_client.head(url).send()
             && head_resp.status().is_success()
             && let Some(cl) = head_resp
                 .headers()
@@ -277,7 +297,7 @@ impl ModelStore {
         }
         let mut total_bytes = head_content_length.or(spec.expected_bytes);
 
-        let mut existing_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
+        let mut existing_len = existing_len;
         if existing_len > 0 {
             if total_bytes == Some(existing_len) {
                 on_progress(DownloadProgress {
@@ -314,6 +334,7 @@ impl ModelStore {
             model: spec.id.as_str().to_string(),
             url: url.to_string(),
             detail: err.to_string(),
+            has_partial: has_partial(&part_path),
         })?;
 
         let mut file: File;
@@ -348,6 +369,7 @@ impl ModelStore {
                 model: spec.id.as_str().to_string(),
                 url: url.to_string(),
                 detail: format!("server returned HTTP {status}"),
+                has_partial: has_partial(&part_path),
             });
         }
 
@@ -377,9 +399,8 @@ impl ModelStore {
                     return Err(ModelError::DownloadFailed {
                         model: spec.id.as_str().to_string(),
                         url: url.to_string(),
-                        detail: format!(
-                            "transfer interrupted at {downloaded} bytes (partial file kept for resume): {err}"
-                        ),
+                        detail: format!("transfer interrupted at {downloaded} bytes: {err}"),
+                        has_partial: downloaded > 0 || has_partial(&part_path),
                     });
                 }
             }

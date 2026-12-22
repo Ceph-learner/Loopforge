@@ -9,7 +9,10 @@ pub mod resample;
 pub mod wav;
 
 pub use buffer::AudioBuffer;
-pub use capture::{AudioProcessInfo, CaptureHandle, CaptureTarget, list_capturable_processes};
+pub use capture::{
+    AudioProcessInfo, CaptureHandle, CaptureTarget, filter_processes, list_capturable_processes,
+    rank_and_group_processes,
+};
 pub use decode::decode_file;
 pub use error::AudioError;
 pub use resample::{resample_buffer, resample_mono};

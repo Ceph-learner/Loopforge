@@ -4,11 +4,14 @@
 )]
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use loopforge_app::cli;
 use loopforge_app::error_display::{format_audio_error, format_dsp_error};
 use loopforge_app::prefs::UserPreferences;
-use loopforge_app::worker::{AppWorker, WorkerEvent, WorkerJob};
+use loopforge_app::worker::{
+    AppWorker, DownloadEvent, DownloadJob, DownloadWorker, WorkerEvent, WorkerJob,
+};
 use loopforge_audio::{
     AudioBuffer, CaptureHandle, CaptureTarget, list_capturable_processes, write_wav_f32,
 };
@@ -16,20 +19,24 @@ use loopforge_dsp::{
     BassNote, DrumHit, SeparatedStems, SeparationModelKind, write_bass_midi, write_drums_midi,
 };
 use loopforge_inference::probe_runtime;
-use loopforge_models::{ModelStatus, ModelStore};
+use loopforge_models::{DownloadProgress, ModelStatus, ModelStore};
 use loopforge_ui::{
     ActionBanner, BannerKind, Language, LoopforgeUiState, SourceMode, UiCommand,
     load_system_cjk_fonts, render_root,
 };
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/brand/loopforge_256.png");
+const LIVE_WAVEFORM_MAX_POINTS: usize = 140;
+const LIVE_WAVEFORM_SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 
 struct LoopforgeApp {
     ui: LoopforgeUiState,
     store: ModelStore,
     prefs_path: PathBuf,
     worker: AppWorker,
+    downloader: DownloadWorker,
     capture: Option<CaptureHandle>,
+    last_live_waveform_push: Instant,
     current_audio: Option<AudioBuffer>,
     separated_stems: Option<SeparatedStems>,
     drum_hits: Vec<DrumHit>,
@@ -97,12 +104,15 @@ impl LoopforgeApp {
         }
 
         let worker = AppWorker::spawn(store.clone());
+        let downloader = DownloadWorker::spawn(store.clone());
         Self {
             ui,
             store,
             prefs_path,
             worker,
+            downloader,
             capture: None,
+            last_live_waveform_push: Instant::now(),
             current_audio: None,
             separated_stems: None,
             drum_hits: Vec::new(),
@@ -129,8 +139,10 @@ impl LoopforgeApp {
         self.ui.sample_rate = Some(audio.sample_rate);
         self.ui.channels = Some(audio.channels);
         self.ui.duration_secs = audio.duration_secs();
-        self.ui.waveform_peaks = audio.waveform_peaks(140);
-        self.ui.live_peak = audio.peak_rms_levels().0;
+        self.ui.waveform_peaks = audio.waveform_peaks(LIVE_WAVEFORM_MAX_POINTS);
+        let peak = audio.peak_rms_levels().0;
+        self.ui.audio_peak = peak;
+        self.ui.live_peak = peak;
         self.ui.key_result = None;
         self.ui.has_stems = false;
         self.ui.separation_progress = None;
@@ -204,30 +216,6 @@ impl LoopforgeApp {
                     self.ui.bass_note_count = Some(notes.len());
                     self.bass_notes = notes;
                 }
-                WorkerEvent::DownloadProgress { id, progress } => {
-                    if let Some(row) = self.ui.model_rows.iter_mut().find(|r| r.id == id) {
-                        row.active_progress = Some(progress);
-                    }
-                }
-                WorkerEvent::ModelUpdated { id, status } => {
-                    let is_ready = matches!(status, ModelStatus::Ready { .. });
-                    if let Some(row) = self.ui.model_rows.iter_mut().find(|r| r.id == id) {
-                        row.status = status;
-                        row.active_progress = None;
-                    }
-                    if is_ready {
-                        self.ui.banner = Some(ActionBanner {
-                            kind: BannerKind::Success,
-                            title: pick_lang(self.ui.language, "模型校验通过", "Model verified")
-                                .to_string(),
-                            detail: if self.ui.language == Language::ZhCn {
-                                format!("{} 已通过 SHA-256 校验并就绪。", id.as_str())
-                            } else {
-                                format!("{} passed SHA-256 verification and is ready.", id.as_str())
-                            },
-                        });
-                    }
-                }
                 WorkerEvent::Error(err) => {
                     self.ui.busy_label = None;
                     self.ui.separation_progress = None;
@@ -236,6 +224,58 @@ impl LoopforgeApp {
                         title: err.title(self.ui.language).to_string(),
                         detail: err.detail(self.ui.language).to_string(),
                     });
+                }
+            }
+        }
+    }
+
+    fn poll_downloader(&mut self) {
+        while let Some(evt) = self.downloader.try_recv() {
+            match evt {
+                DownloadEvent::Progress { id, progress } => {
+                    if let Some(row) = self.ui.model_rows.iter_mut().find(|r| r.id == id) {
+                        row.is_downloading = true;
+                        row.active_progress = Some(progress);
+                    }
+                }
+                DownloadEvent::Finished { id, status } => {
+                    let is_ready = matches!(status, ModelStatus::Ready { .. });
+                    if let Some(row) = self.ui.model_rows.iter_mut().find(|r| r.id == id) {
+                        row.is_downloading = false;
+                        row.status = status;
+                        row.active_progress = None;
+                    }
+                    if is_ready {
+                        let _ = self.worker.submit(WorkerJob::InvalidateModel(id));
+                        let banner = ActionBanner {
+                            kind: BannerKind::Success,
+                            title: pick_lang(self.ui.language, "模型校验通过", "Model verified")
+                                .to_string(),
+                            detail: if self.ui.language == Language::ZhCn {
+                                format!("{} 已通过 SHA-256 校验并就绪。", id.as_str())
+                            } else {
+                                format!("{} passed SHA-256 verification and is ready.", id.as_str())
+                            },
+                        };
+                        self.ui.model_modal_banner = Some(banner.clone());
+                        self.ui.banner = Some(banner);
+                    }
+                }
+                DownloadEvent::Error { id, status, error } => {
+                    if let Some(row) = self.ui.model_rows.iter_mut().find(|r| r.id == id) {
+                        row.is_downloading = false;
+                        row.status = status;
+                        row.active_progress = None;
+                    }
+                    let banner = ActionBanner {
+                        kind: BannerKind::Error,
+                        title: error.title(self.ui.language).to_string(),
+                        detail: error.detail(self.ui.language).to_string(),
+                    };
+                    self.ui.model_modal_banner = Some(banner.clone());
+                    if !self.ui.show_model_manager {
+                        self.ui.banner = Some(banner);
+                    }
                 }
             }
         }
@@ -255,6 +295,9 @@ impl LoopforgeApp {
                 self.ui.offline_mode = !self.ui.offline_mode;
                 self.store.set_offline_mode(self.ui.offline_mode);
                 self.save_prefs();
+            }
+            UiCommand::OpenModelManager => {
+                self.ui.show_model_manager = true;
             }
             UiCommand::RefreshProcesses => {
                 self.ui.processes = list_capturable_processes();
@@ -297,8 +340,8 @@ impl LoopforgeApp {
                                 .to_string(),
                                 detail: pick_lang(
                                     self.ui.language,
-                                    "请先刷新并选择一个正在发声的 Windows 进程，再开始进程环回捕获。",
-                                    "Refresh and select an active Windows process before starting process loopback capture.",
+                                    "请先刷新并选择一个正在发声的 Windows 进程（优先选标记“正在发声”的项），再开始捕获。",
+                                    "Refresh and pick an active Windows process (look for 'active audio') before starting capture.",
                                 )
                                 .to_string(),
                             });
@@ -316,6 +359,12 @@ impl LoopforgeApp {
                 };
                 match CaptureHandle::start(target) {
                     Ok(handle) => {
+                        self.ui.capture_sample_rate = handle.sample_rate();
+                        self.ui.capture_wall_secs = 0.0;
+                        self.ui.capture_audio_secs = 0.0;
+                        self.ui.capture_max_peak = 0.0;
+                        self.ui.capture_peaks_live.clear();
+                        self.last_live_waveform_push = Instant::now();
                         self.capture = Some(handle);
                         self.ui.is_capturing = true;
                     }
@@ -332,6 +381,10 @@ impl LoopforgeApp {
             UiCommand::StopCapture => {
                 if let Some(handle) = self.capture.take() {
                     self.ui.is_capturing = false;
+                    self.ui.capture_wall_secs = 0.0;
+                    self.ui.capture_audio_secs = 0.0;
+                    self.ui.capture_max_peak = 0.0;
+                    self.ui.capture_peaks_live.clear();
                     match handle.stop() {
                         Ok(audio) => self.set_audio("live_capture".to_string(), audio),
                         Err(err) => {
@@ -614,13 +667,24 @@ impl LoopforgeApp {
                 }
             }
             UiCommand::DownloadModel(id) => {
-                if let Err(msg) = self.worker.submit(WorkerJob::DownloadModel {
+                if let Some(row) = self.ui.model_rows.iter_mut().find(|r| r.id == id) {
+                    row.is_downloading = true;
+                    row.active_progress = Some(DownloadProgress {
+                        downloaded_bytes: 0,
+                        total_bytes: None,
+                    });
+                }
+                if let Err(msg) = self.downloader.submit(DownloadJob::DownloadModel {
                     id,
                     offline_mode: self.ui.offline_mode,
                 }) {
-                    self.ui.banner = Some(ActionBanner {
+                    if let Some(row) = self.ui.model_rows.iter_mut().find(|r| r.id == id) {
+                        row.is_downloading = false;
+                        row.active_progress = None;
+                    }
+                    self.ui.model_modal_banner = Some(ActionBanner {
                         kind: BannerKind::Warning,
-                        title: pick_lang(self.ui.language, "任务队列繁忙", "Worker busy")
+                        title: pick_lang(self.ui.language, "下载队列繁忙", "Download queue busy")
                             .to_string(),
                         detail: msg,
                     });
@@ -630,11 +694,11 @@ impl LoopforgeApp {
                 if let Some(src) = rfd::FileDialog::new()
                     .add_filter("ONNX Model", &["onnx"])
                     .pick_file()
-                    && let Err(msg) = self.worker.submit(WorkerJob::ImportModel { id, src })
+                    && let Err(msg) = self.downloader.submit(DownloadJob::ImportModel { id, src })
                 {
-                    self.ui.banner = Some(ActionBanner {
+                    self.ui.model_modal_banner = Some(ActionBanner {
                         kind: BannerKind::Warning,
-                        title: pick_lang(self.ui.language, "任务队列繁忙", "Worker busy")
+                        title: pick_lang(self.ui.language, "下载队列繁忙", "Download queue busy")
                             .to_string(),
                         detail: msg,
                     });
@@ -642,6 +706,9 @@ impl LoopforgeApp {
             }
             UiCommand::DismissBanner => {
                 self.ui.banner = None;
+            }
+            UiCommand::DismissModelBanner => {
+                self.ui.model_modal_banner = None;
             }
         }
     }
@@ -665,13 +732,28 @@ fn pick_lang<'a>(lang: Language, zh: &'a str, en: &'a str) -> &'a str {
 impl eframe::App for LoopforgeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_worker();
+        self.poll_downloader();
+
+        let any_downloading = self.ui.model_rows.iter().any(|r| r.is_downloading);
         if let Some(cap) = &self.capture {
-            self.ui.live_peak = cap.live_peak();
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(33));
-        } else if self.ui.busy_label.is_some() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(80));
+            let peak = cap.live_peak();
+            self.ui.live_peak = peak;
+            self.ui.capture_wall_secs = cap.wall_elapsed_secs();
+            self.ui.capture_audio_secs = cap.captured_secs();
+            self.ui.capture_sample_rate = cap.sample_rate();
+            self.ui.capture_max_peak = self.ui.capture_max_peak.max(peak);
+            if self.last_live_waveform_push.elapsed() >= LIVE_WAVEFORM_SAMPLE_INTERVAL {
+                self.last_live_waveform_push = Instant::now();
+                let amp = peak.clamp(0.0, 1.0);
+                self.ui.capture_peaks_live.push((-amp, amp));
+                if self.ui.capture_peaks_live.len() > LIVE_WAVEFORM_MAX_POINTS {
+                    let excess = self.ui.capture_peaks_live.len() - LIVE_WAVEFORM_MAX_POINTS;
+                    self.ui.capture_peaks_live.drain(0..excess);
+                }
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        } else if self.ui.busy_label.is_some() || any_downloading {
+            ui.ctx().request_repaint_after(Duration::from_millis(80));
         }
 
         let cmds = render_root(ui, &mut self.ui);
@@ -686,6 +768,7 @@ impl eframe::App for LoopforgeApp {
             let _ = cap.stop();
         }
         self.worker.shutdown();
+        self.downloader.shutdown();
     }
 }
 

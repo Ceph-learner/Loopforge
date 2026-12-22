@@ -363,3 +363,28 @@ fn resume_without_content_length_preserves_incomplete_part_and_uses_range() {
     assert!(saw_range.load(Ordering::SeqCst));
     assert_eq!(fs::read(&final_path).unwrap(), payload);
 }
+
+#[test]
+fn failed_connect_reports_has_partial_false() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ModelStore::with_root(dir.path().to_path_buf()).unwrap();
+    store.set_hash_override(ModelId::MdxNet2Stem, "a".repeat(64));
+
+    let err = store
+        .download_with_resume(
+            ModelId::MdxNet2Stem,
+            "http://127.0.0.1:1/unreachable",
+            |_| {},
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ModelError::DownloadFailed {
+                has_partial: false,
+                ..
+            }
+        ),
+        "expected has_partial: false when zero bytes were written, got {err:?}"
+    );
+}

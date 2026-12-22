@@ -49,4 +49,23 @@ fn execution_and_dsp_short_audio_errors_are_actionable_and_sanitized() {
     });
     assert!(mismatch.detail(Language::ZhCn).contains("SHA-256"));
     assert!(mismatch.detail(Language::En).contains("SHA-256"));
+
+    let no_partial = format_model_error(&ModelError::DownloadFailed {
+        model: "mdx-net-2stem".to_string(),
+        url: "https://example.invalid/model.onnx".to_string(),
+        detail: "error sending request".to_string(),
+        has_partial: false,
+    });
+    assert!(!no_partial.detail(Language::ZhCn).contains("已保留 .part"));
+    assert!(no_partial.detail(Language::ZhCn).contains("代理"));
+    assert!(no_partial.detail(Language::ZhCn).contains("复制链接"));
+    assert!(no_partial.detail(Language::ZhCn).contains("手动导入"));
+
+    let with_partial = format_model_error(&ModelError::DownloadFailed {
+        model: "mdx-net-2stem".to_string(),
+        url: "https://example.invalid/model.onnx".to_string(),
+        detail: "transfer interrupted".to_string(),
+        has_partial: true,
+    });
+    assert!(with_partial.detail(Language::ZhCn).contains("已保留 .part"));
 }

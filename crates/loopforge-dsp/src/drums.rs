@@ -223,36 +223,59 @@ impl DrumTranscriber for AdtofDrumTranscriber {
 
         let input = Array2::from_shape_vec((1, mono_44k.len()), mono_44k)
             .map_err(|err| DspError::ProcessingFailed(err.to_string()))?;
-        let tensor = ort::value::TensorRef::from_array_view(&input)
-            .map_err(|err| InferenceError::execution_failed("ADTOF input tensor creation", err))?;
-        let outputs = self
-            .session
-            .session_mut()
-            .run(ort::inputs!["waveform" => tensor])
-            .map_err(|err| InferenceError::execution_failed("ADTOF drum transcription", err))?;
-        let (shape, values) = outputs["activations"]
-            .try_extract_tensor::<f32>()
-            .map_err(|err| InferenceError::execution_failed("ADTOF output extraction", err))?;
-        if shape.len() != 3 || shape[0] != 1 || shape[2] != 5 {
-            return Err(DspError::Inference(InferenceError::invalid_shape(
-                "ADTOF drum activations",
-                "1 × frames × 5",
-                format_tensor_shape(shape.as_ref()),
-            )));
-        }
-
-        let frames = shape[1] as usize;
-        let mut probs = Vec::with_capacity(frames);
-        for f in 0..frames {
-            let base = f * 5;
-            probs.push([
-                values[base],
-                values[base + 1],
-                values[base + 2],
-                values[base + 3],
-                values[base + 4],
-            ]);
-        }
+        let probs = {
+            let mut retried_cpu = false;
+            loop {
+                let run_res = (|| -> Result<Vec<[f32; 5]>, InferenceError> {
+                    let tensor = ort::value::TensorRef::from_array_view(&input).map_err(|err| {
+                        InferenceError::execution_failed("ADTOF input tensor creation", err)
+                    })?;
+                    let outputs = self
+                        .session
+                        .session_mut()
+                        .run(ort::inputs!["waveform" => tensor])
+                        .map_err(|err| {
+                            InferenceError::execution_failed("ADTOF drum transcription", err)
+                        })?;
+                    let (shape, values) = outputs["activations"]
+                        .try_extract_tensor::<f32>()
+                        .map_err(|err| {
+                            InferenceError::execution_failed("ADTOF output extraction", err)
+                        })?;
+                    if shape.len() != 3 || shape[0] != 1 || shape[2] != 5 {
+                        return Err(InferenceError::invalid_shape(
+                            "ADTOF drum activations",
+                            "1 × frames × 5",
+                            format_tensor_shape(shape.as_ref()),
+                        ));
+                    }
+                    let frames = shape[1] as usize;
+                    let mut p = Vec::with_capacity(frames);
+                    for f in 0..frames {
+                        let base = f * 5;
+                        p.push([
+                            values[base],
+                            values[base + 1],
+                            values[base + 2],
+                            values[base + 3],
+                            values[base + 4],
+                        ]);
+                    }
+                    Ok(p)
+                })();
+                match run_res {
+                    Ok(p) => break p,
+                    Err(err)
+                        if !retried_cpu
+                            && matches!(err, InferenceError::ExecutionFailed { .. })
+                            && self.session.fallback_to_cpu().unwrap_or(false) =>
+                    {
+                        retried_cpu = true;
+                    }
+                    Err(err) => return Err(err.into()),
+                }
+            }
+        };
         Ok(pick_drum_peaks(&probs, &self.peak_cfg))
     }
 }

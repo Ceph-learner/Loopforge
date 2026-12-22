@@ -76,3 +76,25 @@ This file tracks internal engineering sessions, verification scope, and observed
   - `cargo-deny`: passed (`53s`)
 - **Pending Manual Verification (Windows 11 + RTX 5060 Ti 8 GB VRAM / 16 GB RAM)**:
   - Real Windows WASAPI capture, DirectML GPU execution speed for `htdemucs_6s` & `UVR-MDX-NET-Inst_HQ_3`, interactive dark/light visual check, and clean exit per [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md).
+
+## Session 04 — Windows 11 v0.1.2 Real-Device Bug Fixes (8 Issues)
+- **Date**: 2026-12-22
+- **Branch**: `fix/win11-real-device-bugs` (from `main` `c88b0e8`, tag `v0.1.2`; no `v0.1.3` tag/release created yet)
+- **Issues Addressed (from user's Windows 11 + RTX 5060 Ti test & 4 screenshots)**:
+  1. **Key detection crash (`node_Reshape_103` under `DmlExecutionProvider`)**: Defaulted `DroneV2KeyDetector` to `ProviderPreference::CpuOnly` in `worker.rs` and `cli.rs` (0.44 MB model runs ~6–24 ms on CPU without DirectML dynamic-`Reshape` failure). Added `ManagedSession::fallback_to_cpu()` + automatic single-retry CPU fallback on `ExecutionFailed` in `DroneV2KeyDetector`, `AdtofDrumTranscriber`, `MdxNet2StemSeparator`, and `HtDemucs6sSeparator`.
+  2. **Process picker flooding (`QQMusic` hard to find + silent child PID)**: Enriched `AudioProcessInfo` (`has_audio_session`, `is_active_audio`, `child_count`, `is_system`), added `rank_and_group_processes()` & `filter_processes()`, queried Windows WASAPI `AudioSessionManager` safely on a dedicated short-lived MTA thread, collapsed same-name process trees, prioritized active/inactive audio sessions & known media apps, added auto-refresh on switching to Process Loopback, search input (name/PID), and `"显示系统进程"` toggle.
+  3. **Live capture duration & silent-capture warning**: Added `captured_frames`/`sample_rate`/`started_at` tracking on `CaptureHandle`, live `MM:SS.t` timer pill beside Stop Capture, scrolling 140-bar live waveform during capture, amber silence hint after 3 s if `capture_max_peak < 0.001`, and peak dBFS readout on loaded clips.
+  4. **Model download ignoring system proxy / slow feedback / misleading `.part` message**: Enabled `reqwest` `"system-proxy"` feature; separated `HEAD` timeout (15 s) from streaming `GET` timeout (20 s connect / 1800 s total); added `has_partial: bool` to `ModelError::DownloadFailed` so 0-byte failures tell users to check proxy / copy URL instead of falsely claiming `.part` was saved; split `DownloadWorker` out of `AppWorker` with `WorkerJob::InvalidateModel`; added immediate `is_downloading` spinner + live MB progress + `"复制链接"` button.
+  5. **Model Manager modal vertical dragging**: Added `.default_size([720.0, 480.0]).min_size([520.0, 300.0]).max_height(560.0).collapsible(false).movable(true).resizable(true)` and `ScrollArea::vertical().auto_shrink([false, false])`; moved download/import status banner inside the modal (`model_modal_banner`).
+  6. **Stems card missing-model guidance**: Displayed inline amber `"当前分轨模型未安装"` pill + clickable `"前往模型管理下载/导入"` button whenever the selected separation model is not `Ready`.
+  7. **Offline Mode clarity**: Moved Offline Mode toggle from top bar into Model Manager with explicit explanation; show compact amber `"离线模式"` status-bar pill only when enabled.
+- **SteamOS Local Verification** (`zig-cc` / `zig-ar`, `-j 1`):
+  - `cargo fmt --all -- --check`: passed
+  - `cargo clippy -j 1 --workspace --all-targets -- -D warnings`: passed (0 warnings)
+  - `cargo test -j 1 --workspace`: 35/35 tests passed
+  - `cargo deny check licenses`: `licenses ok` (with `reqwest/system-proxy` transitive crates)
+  - `cargo check -j 1 --target x86_64-pc-windows-msvc -p loopforge-audio -p loopforge-inference`: passed (`1.14s`)
+  - Live ORT `1.32.0` CPU EP tests: `ort_contract` 3/3 passed (including `is_using_cpu_fallback()` / `fallback_to_cpu()`), `real_drone_v2_end_to_end_key_detection_on_harmonic_progression` passed (`14.7 ms`, `C Minor`)
+- **Static Self-Audit**: `frame(false)`, `currentColor`, `unsafe`, and public-doc internal wording all `CLEAN`.
+- **Pending Manual Verification (Windows 11 + RTX 5060 Ti)**:
+  - Verify `drone-v2` key detection succeeds on Windows 11, WASAPI `AudioSessionManager` highlights active `QQMusic` PID, live capture timer & waveform scroll during playback, model download works through Windows system proxy (or reports accurate non-`.part` error + Copy URL), and Model Manager drags freely in both X and Y.
