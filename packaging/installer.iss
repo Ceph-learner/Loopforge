@@ -3,10 +3,10 @@
 
 #define MyAppName "Loopforge"
 #ifndef MyAppVersion
-#define MyAppVersion "0.1.2"
+#define MyAppVersion "0.1.3"
 #endif
 #ifndef MyAppNumericVersion
-#define MyAppNumericVersion "0.1.2.0"
+#define MyAppNumericVersion "0.1.3.0"
 #endif
 #define MyAppPublisher "Loopforge Contributors"
 #define MyAppURL "https://github.com/Ceph-learner/Loopforge"
