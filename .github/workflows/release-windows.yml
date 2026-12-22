@@ -106,7 +106,7 @@ jobs:
 
           使用说明：
           1. 双击 Loopforge.exe 启动桌面端界面（已内置 drone-v2 调性检测模型与 DirectML onnxruntime.dll）。
-          2. 2 轨分轨（UVR-MDX-NET-Inst_HQ_3.onnx，MIT）与鼓组转写（adtof_frame_rnn.onnx，CC BY-NC-SA 4.0 非商用）可在“模型管理”中按需下载或手动导入本地文件（仅校验 SHA-256）。
+          2. 2 轨分轨（UVR-MDX-NET-Inst_HQ_3.onnx，MIT）、6 轨分轨（htdemucs_6s_fp16weights.onnx，含吉他/钢琴，MIT 导出仓库 / Meta 权重研究许可提示，按非商用保守标注）与鼓组转写（adtof_frame_rnn.onnx，CC BY-NC-SA 4.0 非商用）可在“模型管理”中按需下载或手动导入本地文件（仅校验 SHA-256）。
           3. 贝斯转 MIDI 为纯 Rust pYIN + Viterbi 实现，无需额外下载模型。
           4. 命令行工具请运行 loopforge-cli.exe --help。
           5. 所有模型统一保存于 %LOCALAPPDATA%\Loopforge\models\，不会随工作目录漂移。
@@ -136,6 +136,10 @@ jobs:
             $drone = $models.models | Where-Object { $_.id -eq "drone-v2" }
             if (-not $drone.status.Ready) {
               throw "Bundled drone-v2 model was not Ready!"
+            }
+            $ht6 = $models.models | Where-Object { $_.id -eq "htdemucs-6s" }
+            if (-not $ht6) {
+              throw "Registered htdemucs-6s model slot missing from --list-models!"
             }
 
             python -c @"
@@ -213,7 +217,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $notes = @"
-          ## Loopforge $($env:RELEASE_TAG)（Windows x64 首发测试版）
+          ## Loopforge $($env:RELEASE_TAG)（Windows x64 预发布版）
 
           ### 下载说明
           | 文件 | 说明 |
@@ -222,22 +226,28 @@ jobs:
           | ``Loopforge-$($env:RELEASE_TAG)-Windows-x64-Portable.zip`` | 免安装便携版，解压后双击 ``Loopforge.exe`` 即可使用 |
           | ``SHA256SUMS.txt`` | 安装包与便携包的 SHA-256 校验摘要 |
 
+          ### 本次更新（相较 v0.1.1）
+          - **新增 6 轨分离（``htdemucs_6s_fp16weights.onnx``）**：独立输出 ``drums`` / ``bass`` / ``other`` / ``vocals`` / ``guitar`` / ``piano``，支持模型切换提示、分段进度条、动态轨道勾选、单轨导出及**合并导出无吉他伴奏 WAV**；2 轨与 6 轨重会话互斥加载并在空闲 120 秒后懒释放内存；``loopforge-cli --separate-stems`` 新增 ``--model mdx-net-2stem|htdemucs-6s``。
+          - **线程安全与稳定性**：为 ``ManagedSession`` 移除 ``Send``/``Sync`` 自动实现并加入运行时 ``ThreadId`` 校验；统一鼓 / 贝斯 / 调性 / 分轨对空音频与极短音频的错误提示；补全 ADTOF 重采样后最小长度校验（``2048`` 样本）。
+          - **下载续传与错误本地化**：缺少 ``Content-Length`` 且本地存在 ``.part`` 时先做非破坏性 SHA-256 校验，完整直接原子落盘（零冗余 ``GET``）；重构推理与 DSP 报错为中英文可操作提示，移除裸 Rust Debug 张量维度；修正模型状态刷新误弹“校验通过”横幅。
+          - **深色模式与视觉打磨**：修复 Lucide SVG 图标因 ``currentColor`` 导致深色模式变黑的问题，统一带框 ``icon_button()``、禁用态按钮区分度与 BPM 边框输入框；收敛为 2 级圆角 / 3 级间距、主分轨卡片强调描边、空波形虚线与剪影占位、状态栏内联品牌标识与版本；新增 ``preferences.json`` 原子偏好持久化。
+
           ### 开箱包含
           - ``Loopforge.exe``（原生 ``egui`` 桌面界面，中英实时切换、明暗双主题、系统 CJK 字体回退）与 ``loopforge-cli.exe``（命令行工具）
           - 微软官方 **ONNX Runtime DirectML ``$($env:ORT_DML_VERSION)``**（``onnxruntime.dll`` 与 ``onnxruntime_providers_shared.dll``，优先 DirectML GPU 并自动回退 CPU）
           - 内置已校验 **``drone-v2.onnx``**（MIT，0.44 MB）调性/主音检测模型
           - 纯 Rust **pYIN + Viterbi** 贝斯转 MIDI（无需额外下载模型）
-          - 固定 ``UVR-MDX-NET-Inst_HQ_3.onnx``（MIT，2 轨分轨）与 ``adtof_frame_rnn.onnx``（**CC BY-NC-SA 4.0 禁止商用**，鼓组转 MIDI）的 SHA-256 与下载地址，可在软件内「模型管理」中按需断点续传下载或手动导入本地文件
+          - 注册 ``UVR-MDX-NET-Inst_HQ_3.onnx``（MIT，2 轨分轨）、``htdemucs_6s_fp16weights.onnx``（130.1 MB，6 轨分轨，MIT 导出仓库 / Meta 权重研究许可提示，按非商用保守标注）与 ``adtof_frame_rnn.onnx``（**CC BY-NC-SA 4.0 禁止商用**，鼓组转 MIDI）的 SHA-256 与下载地址，可在软件内「模型管理」中按需断点续传下载或手动导入本地文件
 
           ### 验证范围与注意事项
-          - 本次发布在 GitHub Actions ``windows-latest`` 完成构建、单测、DirectML ``onnxruntime.dll`` 真实推理，以及**无环境变量搬迁便携包冒烟测试**（自动识别同目录 DLL、验证 ``drone-v2`` 并完成调性检测）。
-          - 真实 **Windows 11 声卡默认环回 / 指定进程环回捕获、RTX 5060 Ti DirectML GPU 加速与桌面端交互**仍需用户在真机按 [WINDOWS_VERIFICATION.md](https://github.com/Ceph-learner/Loopforge/blob/main/docs/WINDOWS_VERIFICATION.md) 复测确认。
+          - 本次发布在 GitHub Actions ``windows-latest`` 完成构建、单测、DirectML ``onnxruntime.dll`` 真实推理，以及**无环境变量搬迁便携包冒烟测试**（自动识别同目录 DLL、验证 ``drone-v2`` 与 ``htdemucs-6s`` 模型槽位并完成调性检测）。
+          - 真实 **Windows 11 声卡默认环回 / 指定进程环回捕获、RTX 5060 Ti DirectML GPU 加速与 6 轨试听效果、桌面端深浅模式交互**仍需用户在真机按 [WINDOWS_VERIFICATION.md](https://github.com/Ceph-learner/Loopforge/blob/main/docs/WINDOWS_VERIFICATION.md) 复测确认。
           - 发行包暂未进行代码签名，首次运行时 Windows 可能弹出 SmartScreen 提示；请先对照 ``SHA256SUMS.txt`` 校验哈希，再点击「更多信息 → 仍要运行」。
           - **范围提醒**：不包含和弦/吉他指法识别、不支持 WMA 解码、仅导出 WAV（不编码 MP3/AAC）。
 
           ---
 
-          Local-only native Rust desktop utility for 2-stem separation, drum/bass MIDI transcription, and key/tonic detection. Bundled with ``Microsoft.ML.OnnxRuntime.DirectML $($env:ORT_DML_VERSION)`` and ``drone-v2.onnx`` (MIT). ADTOF drum weights are **CC BY-NC-SA 4.0 (non-commercial only)**. Verify downloads against ``SHA256SUMS.txt``.
+          Local-only native Rust desktop utility for 2-stem / 6-stem separation (including guitar & piano isolation and combined backing WAV export), drum/bass MIDI transcription, and key/tonic detection. Bundled with ``Microsoft.ML.OnnxRuntime.DirectML $($env:ORT_DML_VERSION)`` and ``drone-v2.onnx`` (MIT). ``adtof_frame_rnn.onnx`` is **CC BY-NC-SA 4.0 (non-commercial only)**; ``htdemucs_6s_fp16weights.onnx`` is conservatively flagged non-commercial per upstream weights caveat. Verify downloads against ``SHA256SUMS.txt``.
           "@
           $notesFile = Join-Path $env:RUNNER_TEMP "release_notes.md"
           $notes | Set-Content -Path $notesFile -Encoding utf8

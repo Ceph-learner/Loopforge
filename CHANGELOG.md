@@ -2,7 +2,7 @@
 
 所有重要变更均记录于此。版本号遵循语义化版本规范。
 
-## [Unreleased]
+## [0.1.2] - 2026-12-22
 
 ### 新增
 - **6 轨分离（`htdemucs_6s_fp16weights.onnx`）**：泛化 `SeparatedStems` / `StemSeparator` / `StemKind`，新增 `chunked_overlap_add_multi` 与 `HtDemucs6sSeparator`（固定 `[drums, bass, other, vocals, guitar, piano]` 顺序，内嵌 STFT/ISTFT），支持模型切换、分段进度条、动态轨道勾选、单轨 WAV 导出以及合并导出无吉他伴奏 WAV；Worker 侧对 2 轨/6 轨重会话互斥加载并在空闲 120 秒后懒释放 6 轨会话。
