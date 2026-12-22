@@ -1,5 +1,7 @@
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::thread::{self, ThreadId};
 
 use ort::environment::Environment;
 use ort::session::{Session, builder::GraphOptimizationLevel};
@@ -108,7 +110,7 @@ fn missing_runtime_error(searched: &[PathBuf]) -> InferenceError {
             .join(", ")
     };
     let guidance = if cfg!(target_os = "windows") {
-        "Place onnxruntime.dll (DirectML-enabled or CPU build) beside loopforge-app.exe or set the ORT_DYLIB_PATH environment variable to its full path.".to_string()
+        "Place onnxruntime.dll (DirectML-enabled or CPU build) beside Loopforge.exe or set the ORT_DYLIB_PATH environment variable to its full path.".to_string()
     } else {
         "Set ORT_DYLIB_PATH to libonnxruntime.so or place it beside the executable.".to_string()
     };
@@ -181,11 +183,14 @@ fn current_env() -> Result<&'static Environment, InferenceError> {
 
 /// Single-owner wrapper around an `ort::session::Session`.
 ///
-/// Ownership invariant: each `ManagedSession` is constructed, executed, and dropped
-/// on the dedicated worker thread (never shared concurrently with the UI thread).
+/// `ort::session::Session` declares `Send + Sync` upstream, even though concurrent execution on a
+/// single session is unsafe in ONNX Runtime. This wrapper removes both auto-traits at compile time
+/// via `PhantomData<*const ()>` and additionally verifies the owning `ThreadId` at runtime.
 pub struct ManagedSession {
     session: Session,
     provider_preference: ProviderPreference,
+    owner_thread: ThreadId,
+    _not_send_sync: PhantomData<*const ()>,
 }
 
 impl ManagedSession {
@@ -244,6 +249,8 @@ impl ManagedSession {
         Ok(Self {
             session,
             provider_preference: preference,
+            owner_thread: thread::current().id(),
+            _not_send_sync: PhantomData,
         })
     }
 
@@ -251,7 +258,16 @@ impl ManagedSession {
         self.provider_preference
     }
 
+    pub fn owner_thread(&self) -> ThreadId {
+        self.owner_thread
+    }
+
     pub fn session_mut(&mut self) -> &mut Session {
+        assert_eq!(
+            thread::current().id(),
+            self.owner_thread,
+            "ManagedSession must only be accessed from the thread that created it"
+        );
         &mut self.session
     }
 }

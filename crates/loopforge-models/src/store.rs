@@ -263,8 +263,8 @@ impl ModelStore {
         let part_path = self.part_path(id);
         let final_path = self.model_path(id);
 
-        // Probe Content-Length via HEAD when available.
-        let mut total_bytes = spec.expected_bytes;
+        // Probe Content-Length via HEAD when available; track it separately from registry estimate.
+        let mut head_content_length: Option<u64> = None;
         if let Ok(head_resp) = client.head(url).send()
             && head_resp.status().is_success()
             && let Some(cl) = head_resp
@@ -273,14 +273,36 @@ impl ModelStore {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.parse::<u64>().ok())
         {
-            total_bytes = Some(cl);
+            head_content_length = Some(cl);
         }
+        let mut total_bytes = head_content_length.or(spec.expected_bytes);
 
         let mut existing_len = fs::metadata(&part_path).map(|m| m.len()).unwrap_or(0);
-        if let Some(total) = total_bytes
-            && existing_len == total
-        {
-            return self.finalize_part_file(id, &part_path, &final_path, &expected);
+        if existing_len > 0 {
+            if total_bytes == Some(existing_len) {
+                on_progress(DownloadProgress {
+                    downloaded_bytes: existing_len,
+                    total_bytes: Some(existing_len),
+                });
+                return self.finalize_part_file(id, &part_path, &final_path, &expected);
+            }
+            if head_content_length.is_none()
+                && let Ok(actual) = sha256_file(&part_path)
+                && actual == expected
+            {
+                // Avoid a redundant Range GET when HEAD omitted Content-Length and `.part` is
+                // already the complete verified artifact. Mismatch is non-destructive so resume
+                // continues seamlessly for genuinely partial files.
+                fs::rename(&part_path, &final_path).map_err(|err| ModelError::Io {
+                    path: final_path.display().to_string(),
+                    detail: err.to_string(),
+                })?;
+                on_progress(DownloadProgress {
+                    downloaded_bytes: existing_len,
+                    total_bytes: Some(existing_len),
+                });
+                return Ok(final_path);
+            }
         }
 
         let mut req = client.get(url);

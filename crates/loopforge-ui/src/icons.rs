@@ -1,6 +1,9 @@
 use egui::{Color32, Image, ImageSource, Vec2};
 
+use crate::theme::ThemeMode;
+
 /// Embedded Lucide vector icons (`lucide-static` v1.78.0, ISC License).
+/// All SVG strokes are `#FFFFFF` so multiplicative `Image::tint` colors them accurately.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Icon {
     Play,
@@ -38,4 +41,13 @@ impl Icon {
             .fit_to_exact_size(Vec2::splat(size))
             .tint(tint)
     }
+}
+
+/// Embedded theme-matched Loopforge SVG brand mark (no tint applied).
+pub fn brand_mark_image(theme: ThemeMode, size: f32) -> Image<'static> {
+    let source = match theme {
+        ThemeMode::Dark => egui::include_image!("../../../assets/brand/loopforge_dark.svg"),
+        ThemeMode::Light => egui::include_image!("../../../assets/brand/loopforge_light.svg"),
+    };
+    Image::new(source).fit_to_exact_size(Vec2::splat(size))
 }

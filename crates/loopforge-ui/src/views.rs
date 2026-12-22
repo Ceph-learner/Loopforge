@@ -1,13 +1,14 @@
 use egui::{Align, Context, CornerRadius, Layout, ProgressBar, RichText, ScrollArea, Ui, Window};
-use loopforge_dsp::KeyDetectorKind;
+use loopforge_dsp::{KeyDetectorKind, SeparationModelKind};
 use loopforge_models::ModelStatus;
 
-use crate::i18n::{UiText, text_for};
-use crate::icons::Icon;
+use crate::i18n::{Language, UiText, text_for};
+use crate::icons::{Icon, brand_mark_image};
 use crate::state::{LoopforgeUiState, SourceMode, UiCommand};
 use crate::theme::{DesignTokens, ThemeMode, apply_theme};
 use crate::widgets::{
-    actionable_banner, card_frame, primary_button, secondary_button, status_pill, waveform_view,
+    actionable_banner, card_frame, emphasized_card_frame, icon_button, numeric_input_frame,
+    primary_button, secondary_button, status_pill, waveform_view,
 };
 
 /// Render the full Loopforge UI frame and return emitted commands.
@@ -92,13 +93,14 @@ fn render_top_bar(
     cmds: &mut Vec<UiCommand>,
 ) {
     ui.horizontal_centered(|ui| {
+        ui.add(brand_mark_image(state.theme, 20.0));
         ui.label(
             RichText::new("LOOPFORGE")
-                .size(16.0)
+                .size(15.0)
                 .color(t.text_strong)
                 .strong(),
         );
-        ui.add_space(6.0);
+        ui.add_space(t.space_xs);
         status_pill(ui, t, tx.app_subtitle, t.text_muted, t.bg_elevated);
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -106,8 +108,7 @@ fn render_top_bar(
                 ThemeMode::Dark => Icon::Sun,
                 ThemeMode::Light => Icon::Moon,
             };
-            if ui
-                .add(egui::Button::image(theme_icon.image(16.0, t.text_primary)).frame(false))
+            if icon_button(ui, t, theme_icon, 16.0, true)
                 .on_hover_text(tx.toggle_theme_tip)
                 .clicked()
             {
@@ -207,11 +208,7 @@ fn render_source_controls(
                             );
                         }
                     });
-                if ui
-                    .add(
-                        egui::Button::image(Icon::RefreshCw.image(14.0, t.text_primary))
-                            .frame(false),
-                    )
+                if icon_button(ui, t, Icon::RefreshCw, 14.0, !state.is_capturing)
                     .on_hover_text(tx.refresh_process_tip)
                     .clicked()
                 {
@@ -237,7 +234,7 @@ fn render_source_controls(
                                     .strong(),
                             )
                             .fill(t.danger)
-                            .corner_radius(CornerRadius::same(t.radius_md));
+                            .corner_radius(CornerRadius::same(t.radius_sm));
                             if ui.add(stop_btn).clicked() {
                                 cmds.push(UiCommand::StopCapture);
                             }
@@ -275,6 +272,7 @@ fn render_waveform_card(
         });
         ui.add_space(t.space_xs);
 
+        // Intentionally use international SI / audio-engineering unit abbreviations (`s`, `Hz`, `ch`).
         let meta = match (&state.audio_label, state.sample_rate, state.channels) {
             (Some(label), Some(sr), Some(ch)) => {
                 format!(
@@ -284,7 +282,7 @@ fn render_waveform_card(
             }
             _ => tx.no_audio_meta.to_string(),
         };
-        ui.label(RichText::new(meta).size(12.0).color(t.text_muted));
+        ui.label(RichText::new(meta).size(11.5).color(t.text_muted));
         ui.add_space(t.space_sm);
         let hint = if state.is_capturing {
             tx.capturing_hint
@@ -409,7 +407,7 @@ fn render_stems_card(
     state: &mut LoopforgeUiState,
     cmds: &mut Vec<UiCommand>,
 ) {
-    card_frame(t).show(ui, |ui| {
+    emphasized_card_frame(t).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new(tx.stems_title)
@@ -421,14 +419,67 @@ fn render_stems_card(
                 status_pill(ui, t, tx.stems_ready_badge, t.ok, t.ok.gamma_multiply(0.14));
             }
         });
-        ui.label(RichText::new(tx.stems_desc).size(12.0).color(t.text_muted));
-        ui.add_space(t.space_sm);
         ui.horizontal(|ui| {
-            ui.checkbox(&mut state.export_vocals, tx.vocals_check);
-            ui.checkbox(&mut state.export_instrumental, tx.instrumental_check);
+            ui.label(RichText::new(tx.model_label).size(12.0).color(t.text_muted));
+            let mut next_model = state.separation_model;
+            let selected_text = match state.separation_model {
+                SeparationModelKind::MdxNet2Stem => tx.sep_model_2stem,
+                SeparationModelKind::HtDemucs6s => tx.sep_model_6stem,
+            };
+            egui::ComboBox::from_id_salt("sep_model_combo")
+                .selected_text(selected_text)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut next_model,
+                        SeparationModelKind::MdxNet2Stem,
+                        tx.sep_model_2stem,
+                    );
+                    ui.selectable_value(
+                        &mut next_model,
+                        SeparationModelKind::HtDemucs6s,
+                        tx.sep_model_6stem,
+                    );
+                });
+            if next_model != state.separation_model {
+                cmds.push(UiCommand::SelectSeparationModel(next_model));
+            }
+        });
+        let desc = match state.separation_model {
+            SeparationModelKind::MdxNet2Stem => tx.stems_desc_2,
+            SeparationModelKind::HtDemucs6s => tx.stems_desc_6,
+        };
+        ui.label(RichText::new(desc).size(11.5).color(t.text_muted));
+        if let Some((done, total)) = state.separation_progress {
+            let (frac, label) = if total > 0 {
+                (
+                    (done as f32 / total as f32).clamp(0.0, 1.0),
+                    format!("{} {done}/{total}", tx.sep_progress_prefix),
+                )
+            } else {
+                (0.0, format!("{} ...", tx.sep_progress_prefix))
+            };
+            ui.add_space(t.space_xs);
+            ui.add(ProgressBar::new(frac).text(label));
+        }
+        ui.add_space(t.space_sm);
+        ui.horizontal_wrapped(|ui| {
+            for &kind in &state.last_stem_kinds {
+                let mut checked = state.export_selected.contains(&kind);
+                let label = match state.language {
+                    Language::ZhCn => kind.display_name_zh(),
+                    Language::En => kind.display_name_en(),
+                };
+                if ui.checkbox(&mut checked, label).changed() {
+                    if checked {
+                        state.export_selected.insert(kind);
+                    } else {
+                        state.export_selected.remove(&kind);
+                    }
+                }
+            }
         });
         ui.add_space(t.space_sm);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let can_run =
                 state.audio_label.is_some() && !state.is_capturing && state.busy_label.is_none();
             if secondary_button(ui, t, tx.separate_stems_btn, can_run).clicked() {
@@ -438,11 +489,21 @@ fn render_stems_card(
                 ui,
                 t,
                 tx.export_selected_wav_btn,
-                state.has_stems && (state.export_vocals || state.export_instrumental),
+                state.has_stems && !state.export_selected.is_empty(),
             )
             .clicked()
             {
                 cmds.push(UiCommand::ExportSelectedStems);
+            }
+            if secondary_button(
+                ui,
+                t,
+                tx.export_mixed_wav_btn,
+                state.has_stems && state.export_selected.len() >= 2,
+            )
+            .clicked()
+            {
+                cmds.push(UiCommand::ExportMixedStems);
             }
         });
     });
@@ -464,15 +525,19 @@ fn render_midi_card(
                     .strong(),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(
-                    egui::DragValue::new(&mut state.bpm)
-                        .range(40.0..=240.0)
-                        .suffix(" BPM"),
-                );
+                numeric_input_frame(t).show(ui, |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut state.bpm)
+                            .range(40.0..=240.0)
+                            .speed(0.5)
+                            .suffix(" BPM"),
+                    )
+                    .on_hover_text(tx.tempo_tip);
+                });
                 ui.label(RichText::new(tx.tempo_label).size(12.0).color(t.text_muted));
             });
         });
-        ui.label(RichText::new(tx.midi_desc).size(12.0).color(t.text_muted));
+        ui.label(RichText::new(tx.midi_desc).size(11.5).color(t.text_muted));
         ui.add_space(t.space_sm);
         let can_run =
             state.audio_label.is_some() && !state.is_capturing && state.busy_label.is_none();
@@ -641,9 +706,16 @@ fn render_status_bar(ui: &mut Ui, t: &DesignTokens, tx: &UiText, state: &Loopfor
         };
         status_pill(ui, t, label, dot_color, dot_color.gamma_multiply(0.14));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
+                    .size(10.5)
+                    .color(t.text_muted),
+            );
+            ui.add(brand_mark_image(state.theme, 14.0));
+            ui.add_space(t.space_sm);
             if let Some(busy) = &state.busy_label {
-                ui.spinner();
                 ui.label(RichText::new(busy).size(11.0).color(t.accent));
+                ui.spinner();
             } else {
                 ui.label(
                     RichText::new(tx.idle_local_only)

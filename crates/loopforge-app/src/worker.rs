@@ -1,14 +1,21 @@
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
+use crate::error_display::{
+    LocalizedError, format_audio_error, format_dsp_error, format_inference_error,
+    format_model_error,
+};
 use loopforge_audio::{AudioBuffer, decode_file};
 use loopforge_dsp::{
     AdtofDrumTranscriber, AdtofPeakConfig, BassNote, BassTranscriber, DroneV2KeyDetector, DrumHit,
-    DrumTranscriber, KeyDetectionResult, KeyDetector, KeyDetectorKind, MdxConfig,
-    MdxNet2StemSeparator, SeparatedStems, SheetSage2UpgradeDescriptor, StemSeparator,
+    DrumTranscriber, HtDemucs6sSeparator, KeyDetectionResult, KeyDetector, KeyDetectorKind,
+    MdxConfig, MdxNet2StemSeparator, SeparatedStems, SeparationModelKind,
+    SheetSage2UpgradeDescriptor, StemSeparator,
 };
 use loopforge_inference::{ProviderPreference, ensure_ort_initialized};
+
 use loopforge_models::{DownloadProgress, ModelId, ModelStatus, ModelStore, model_spec};
 
 /// Bounded jobs dispatched from the UI thread to the single background worker thread.
@@ -19,6 +26,7 @@ pub enum WorkerJob {
         kind: KeyDetectorKind,
     },
     SeparateStems(AudioBuffer),
+    SeparateStemsHtDemucs6s(AudioBuffer),
     TranscribeDrums(AudioBuffer),
     TranscribeBass(AudioBuffer),
     DownloadModel {
@@ -39,6 +47,11 @@ pub enum WorkerEvent {
         audio: AudioBuffer,
     },
     KeyDetected(KeyDetectionResult),
+    SeparationProgress {
+        model: SeparationModelKind,
+        completed_chunks: usize,
+        total_chunks: usize,
+    },
     StemsSeparated(SeparatedStems),
     DrumsTranscribed(Vec<DrumHit>),
     BassTranscribed(Vec<BassNote>),
@@ -50,10 +63,7 @@ pub enum WorkerEvent {
         id: ModelId,
         status: ModelStatus,
     },
-    Error {
-        title: String,
-        detail: String,
-    },
+    Error(LocalizedError),
 }
 
 /// Single-owner background worker ensuring `ort::Session` instances never cross threads.
@@ -106,11 +116,24 @@ impl Drop for AppWorker {
 
 fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSender<WorkerEvent>) {
     // Keep loaded ONNX sessions strictly confined to this single worker thread.
+    // `cached_htdemucs` (~1.1 GB peak RAM) is mutually exclusive with MDX/ADTOF and
+    // released lazily after 120 seconds of inactivity.
     let mut cached_drone: Option<DroneV2KeyDetector> = None;
     let mut cached_mdx: Option<MdxNet2StemSeparator> = None;
+    let mut cached_htdemucs: Option<HtDemucs6sSeparator> = None;
     let mut cached_adtof: Option<AdtofDrumTranscriber> = None;
 
-    while let Ok(job) = rx.recv() {
+    loop {
+        let job = match rx.recv_timeout(Duration::from_secs(120)) {
+            Ok(job) => job,
+            Err(RecvTimeoutError::Timeout) => {
+                if cached_htdemucs.take().is_some() {
+                    tracing::info!("Released idle htdemucs_6s session to free memory");
+                }
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
         match job {
             WorkerJob::Shutdown => break,
             WorkerJob::DecodeFile(path) => match decode_file(&path) {
@@ -123,41 +146,27 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                     let _ = tx.send(WorkerEvent::AudioLoaded { label, audio });
                 }
                 Err(err) => {
-                    let _ = tx.send(WorkerEvent::Error {
-                        title: "音频导入失败 / Audio import failed".to_string(),
-                        detail: err.to_string(),
-                    });
+                    let _ = tx.send(WorkerEvent::Error(format_audio_error(&err)));
                 }
             },
             WorkerJob::DetectKey { audio, kind } => match kind {
                 KeyDetectorKind::SheetSage2Refined => {
                     let mut upgrade = SheetSage2UpgradeDescriptor;
                     if let Err(err) = upgrade.detect(&audio) {
-                        let _ = tx.send(WorkerEvent::Error {
-                            title: "可选调性大模型未安装 / Optional key model not installed"
-                                .to_string(),
-                            detail: err.to_string(),
-                        });
+                        let _ = tx.send(WorkerEvent::Error(format_dsp_error(&err)));
                     }
                 }
                 KeyDetectorKind::DroneV2 => {
                     if cached_drone.is_none() {
                         if let Err(err) = ensure_ort_initialized(None, Some(store.root())) {
-                            let _ = tx.send(WorkerEvent::Error {
-                                title: "ONNX Runtime 不可用 / Runtime unavailable".to_string(),
-                                detail: err.to_string(),
-                            });
+                            let _ = tx.send(WorkerEvent::Error(format_inference_error(&err)));
                             continue;
                         }
                         let model_path = store.model_path(ModelId::DroneV2Key);
                         match DroneV2KeyDetector::load(&model_path, ProviderPreference::Auto, 1) {
                             Ok(det) => cached_drone = Some(det),
                             Err(err) => {
-                                let _ = tx.send(WorkerEvent::Error {
-                                    title: "加载 drone-v2 失败 / Failed to load drone-v2"
-                                        .to_string(),
-                                    detail: err.to_string(),
-                                });
+                                let _ = tx.send(WorkerEvent::Error(format_dsp_error(&err)));
                                 continue;
                             }
                         }
@@ -168,30 +177,26 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                                 let _ = tx.send(WorkerEvent::KeyDetected(res));
                             }
                             Err(err) => {
-                                let _ = tx.send(WorkerEvent::Error {
-                                    title: "调性检测失败 / Key detection failed".to_string(),
-                                    detail: err.to_string(),
-                                });
+                                let _ = tx.send(WorkerEvent::Error(format_dsp_error(&err)));
                             }
                         }
                     }
                 }
             },
             WorkerJob::SeparateStems(audio) => {
+                cached_htdemucs = None;
                 if cached_mdx.is_none() {
                     let ModelStatus::Ready { path, .. } = store.status(ModelId::MdxNet2Stem) else {
-                        let _ = tx.send(WorkerEvent::Error {
-                            title: "分轨模型未安装 / 2-stem model missing".to_string(),
-                            detail: "请先打开“模型管理”，下载或手动导入已校验的 UVR-MDX-NET-Inst_HQ_3.onnx。 / Open Model Manager to download or import UVR-MDX-NET-Inst_HQ_3.onnx."
-                                .to_string(),
-                        });
+                        let _ = tx.send(WorkerEvent::Error(LocalizedError::new(
+                            "分轨模型未安装",
+                            "2-stem model missing",
+                            "请先打开“模型管理”，下载或手动导入已校验的 UVR-MDX-NET-Inst_HQ_3.onnx。",
+                            "Open Model Manager to download or import verified UVR-MDX-NET-Inst_HQ_3.onnx.",
+                        )));
                         continue;
                     };
                     if let Err(err) = ensure_ort_initialized(None, Some(store.root())) {
-                        let _ = tx.send(WorkerEvent::Error {
-                            title: "ONNX Runtime 不可用 / Runtime unavailable".to_string(),
-                            detail: err.to_string(),
-                        });
+                        let _ = tx.send(WorkerEvent::Error(format_inference_error(&err)));
                         continue;
                     }
                     match MdxNet2StemSeparator::load(
@@ -202,24 +207,69 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                     ) {
                         Ok(sep) => cached_mdx = Some(sep),
                         Err(err) => {
-                            let _ = tx.send(WorkerEvent::Error {
-                                title: "加载 MDX-Net 模型失败 / Failed to load MDX-Net".to_string(),
-                                detail: err.to_string(),
-                            });
+                            let _ = tx.send(WorkerEvent::Error(format_dsp_error(&err)));
                             continue;
                         }
                     }
                 }
                 if let Some(sep) = cached_mdx.as_mut() {
-                    match sep.separate(&audio) {
+                    let tx_prog = tx.clone();
+                    match sep.separate_with_progress(&audio, &mut |done, total| {
+                        let _ = tx_prog.send(WorkerEvent::SeparationProgress {
+                            model: SeparationModelKind::MdxNet2Stem,
+                            completed_chunks: done,
+                            total_chunks: total,
+                        });
+                    }) {
                         Ok(stems) => {
                             let _ = tx.send(WorkerEvent::StemsSeparated(stems));
                         }
                         Err(err) => {
-                            let _ = tx.send(WorkerEvent::Error {
-                                title: "分轨处理失败 / Separation failed".to_string(),
-                                detail: err.to_string(),
-                            });
+                            let _ = tx.send(WorkerEvent::Error(format_dsp_error(&err)));
+                        }
+                    }
+                }
+            }
+            WorkerJob::SeparateStemsHtDemucs6s(audio) => {
+                // Free other heavy sessions before loading ~1.1 GB peak htdemucs_6s.
+                cached_mdx = None;
+                cached_adtof = None;
+                if cached_htdemucs.is_none() {
+                    let ModelStatus::Ready { path, .. } = store.status(ModelId::HtDemucs6s) else {
+                        let _ = tx.send(WorkerEvent::Error(LocalizedError::new(
+                            "6 轨分轨模型未安装",
+                            "6-stem model missing",
+                            "请先打开“模型管理”，下载或手动导入已校验的 htdemucs_6s_fp16weights.onnx（约 130 MB）。",
+                            "Open Model Manager to download or import verified htdemucs_6s_fp16weights.onnx (~130 MB).",
+                        )));
+                        continue;
+                    };
+                    if let Err(err) = ensure_ort_initialized(None, Some(store.root())) {
+                        let _ = tx.send(WorkerEvent::Error(format_inference_error(&err)));
+                        continue;
+                    }
+                    match HtDemucs6sSeparator::load(&path, ProviderPreference::Auto, 2) {
+                        Ok(sep) => cached_htdemucs = Some(sep),
+                        Err(err) => {
+                            let _ = tx.send(WorkerEvent::Error(format_dsp_error(&err)));
+                            continue;
+                        }
+                    }
+                }
+                if let Some(sep) = cached_htdemucs.as_mut() {
+                    let tx_prog = tx.clone();
+                    match sep.separate_with_progress(&audio, &mut |done, total| {
+                        let _ = tx_prog.send(WorkerEvent::SeparationProgress {
+                            model: SeparationModelKind::HtDemucs6s,
+                            completed_chunks: done,
+                            total_chunks: total,
+                        });
+                    }) {
+                        Ok(stems) => {
+                            let _ = tx.send(WorkerEvent::StemsSeparated(stems));
+                        }
+                        Err(err) => {
+                            let _ = tx.send(WorkerEvent::Error(format_dsp_error(&err)));
                         }
                     }
                 }
@@ -227,18 +277,16 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
             WorkerJob::TranscribeDrums(audio) => {
                 if cached_adtof.is_none() {
                     let ModelStatus::Ready { path, .. } = store.status(ModelId::AdtofDrums) else {
-                        let _ = tx.send(WorkerEvent::Error {
-                            title: "鼓组转录模型未安装 / Drum model missing".to_string(),
-                            detail: "请先打开“模型管理”，下载或手动导入 adtof_frame_rnn.onnx（CC BY-NC-SA 4.0，仅限非商用）。 / Open Model Manager to install adtof_frame_rnn.onnx."
-                                .to_string(),
-                        });
+                        let _ = tx.send(WorkerEvent::Error(LocalizedError::new(
+                            "鼓组转录模型未安装",
+                            "Drum model missing",
+                            "请先打开“模型管理”，下载或手动导入 adtof_frame_rnn.onnx（CC BY-NC-SA 4.0，仅限非商用）。",
+                            "Open Model Manager to download or import adtof_frame_rnn.onnx (CC BY-NC-SA 4.0, non-commercial only).",
+                        )));
                         continue;
                     };
                     if let Err(err) = ensure_ort_initialized(None, Some(store.root())) {
-                        let _ = tx.send(WorkerEvent::Error {
-                            title: "ONNX Runtime 不可用 / Runtime unavailable".to_string(),
-                            detail: err.to_string(),
-                        });
+                        let _ = tx.send(WorkerEvent::Error(format_inference_error(&err)));
                         continue;
                     }
                     match AdtofDrumTranscriber::load(
@@ -249,10 +297,7 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                     ) {
                         Ok(tr) => cached_adtof = Some(tr),
                         Err(err) => {
-                            let _ = tx.send(WorkerEvent::Error {
-                                title: "加载 ADTOF 模型失败 / Failed to load ADTOF".to_string(),
-                                detail: err.to_string(),
-                            });
+                            let _ = tx.send(WorkerEvent::Error(format_dsp_error(&err)));
                             continue;
                         }
                     }
@@ -263,10 +308,7 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                             let _ = tx.send(WorkerEvent::DrumsTranscribed(hits));
                         }
                         Err(err) => {
-                            let _ = tx.send(WorkerEvent::Error {
-                                title: "鼓组转写失败 / Drum transcription failed".to_string(),
-                                detail: err.to_string(),
-                            });
+                            let _ = tx.send(WorkerEvent::Error(format_dsp_error(&err)));
                         }
                     }
                 }
@@ -277,20 +319,18 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                     let _ = tx.send(WorkerEvent::BassTranscribed(notes));
                 }
                 Err(err) => {
-                    let _ = tx.send(WorkerEvent::Error {
-                        title: "贝斯转写失败 / Bass transcription failed".to_string(),
-                        detail: err.to_string(),
-                    });
+                    let _ = tx.send(WorkerEvent::Error(format_dsp_error(&err)));
                 }
             },
             WorkerJob::DownloadModel { id, offline_mode } => {
                 store.set_offline_mode(offline_mode);
                 let Some(url) = model_spec(id).default_urls.first().copied() else {
-                    let _ = tx.send(WorkerEvent::Error {
-                        title: "暂无自动下载地址 / Automatic download unavailable".to_string(),
-                        detail: "该模型槽位暂未固定下载链接，请使用“手动导入本地文件”。"
-                            .to_string(),
-                    });
+                    let _ = tx.send(WorkerEvent::Error(LocalizedError::new(
+                        "暂无自动下载地址",
+                        "Automatic download unavailable",
+                        "该模型槽位暂未固定下载链接，请使用“手动导入本地文件...”。",
+                        "No automatic download URL is configured for this model slot. Use 'Import Local File...'.",
+                    )));
                     continue;
                 };
                 let tx_prog = tx.clone();
@@ -302,6 +342,7 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                             id,
                             &mut cached_drone,
                             &mut cached_mdx,
+                            &mut cached_htdemucs,
                             &mut cached_adtof,
                         );
                         let _ = tx.send(WorkerEvent::ModelUpdated {
@@ -314,10 +355,7 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                             id,
                             status: store.status(id),
                         });
-                        let _ = tx.send(WorkerEvent::Error {
-                            title: "模型下载失败 / Model download failed".to_string(),
-                            detail: err.to_string(),
-                        });
+                        let _ = tx.send(WorkerEvent::Error(format_model_error(&err)));
                     }
                 }
             }
@@ -327,6 +365,7 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                         id,
                         &mut cached_drone,
                         &mut cached_mdx,
+                        &mut cached_htdemucs,
                         &mut cached_adtof,
                     );
                     let _ = tx.send(WorkerEvent::ModelUpdated {
@@ -335,10 +374,7 @@ fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSende
                     });
                 }
                 Err(err) => {
-                    let _ = tx.send(WorkerEvent::Error {
-                        title: "模型导入被拒绝 / Model import rejected".to_string(),
-                        detail: err.to_string(),
-                    });
+                    let _ = tx.send(WorkerEvent::Error(format_model_error(&err)));
                 }
             },
         }
@@ -349,11 +385,13 @@ fn invalidate_cached_model(
     id: ModelId,
     drone: &mut Option<DroneV2KeyDetector>,
     mdx: &mut Option<MdxNet2StemSeparator>,
+    htdemucs: &mut Option<HtDemucs6sSeparator>,
     adtof: &mut Option<AdtofDrumTranscriber>,
 ) {
     match id {
         ModelId::DroneV2Key => *drone = None,
         ModelId::MdxNet2Stem => *mdx = None,
+        ModelId::HtDemucs6s => *htdemucs = None,
         ModelId::AdtofDrums => *adtof = None,
         ModelId::SheetSage2RefinedKey => {}
     }

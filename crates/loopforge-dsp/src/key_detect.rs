@@ -2,7 +2,9 @@ use std::path::Path;
 use std::time::Instant;
 
 use loopforge_audio::{AudioBuffer, resample_mono};
-use loopforge_inference::{ManagedSession, ProviderPreference};
+use loopforge_inference::{
+    InferenceError, ManagedSession, ProviderPreference, format_tensor_shape,
+};
 use ndarray::{Array2, Array3};
 use serde::{Deserialize, Serialize};
 
@@ -185,7 +187,8 @@ impl KeyDetectorKind {
 }
 
 /// Pluggable key/tonic detection interface decoupling upper layers from `drone-v2`.
-pub trait KeyDetector: Send {
+/// Implementations may hold single-thread-affine ONNX sessions and are intentionally not `Send`.
+pub trait KeyDetector {
     fn id(&self) -> &'static str;
     fn display_name(&self) -> &'static str;
     fn detect(&mut self, audio: &AudioBuffer) -> Result<KeyDetectionResult, DspError>;
@@ -230,23 +233,23 @@ impl DroneV2KeyDetector {
             }
         }
 
-        let tensor = ort::value::TensorRef::from_array_view(&input)
-            .map_err(|err| loopforge_inference::InferenceError::ExecutionFailed(err.to_string()))?;
+        let tensor = ort::value::TensorRef::from_array_view(&input).map_err(|err| {
+            InferenceError::execution_failed("drone-v2 input tensor creation", err)
+        })?;
         let outputs = self
             .session
             .session_mut()
             .run(ort::inputs!["features" => tensor])
-            .map_err(|err| loopforge_inference::InferenceError::ExecutionFailed(err.to_string()))?;
+            .map_err(|err| InferenceError::execution_failed("drone-v2 key detection", err))?;
         let (shape, logits) = outputs["logits"]
             .try_extract_tensor::<f32>()
-            .map_err(|err| loopforge_inference::InferenceError::ExecutionFailed(err.to_string()))?;
+            .map_err(|err| InferenceError::execution_failed("drone-v2 output extraction", err))?;
         if shape.as_ref() != [1, 24] || logits.len() != 24 {
-            return Err(DspError::Inference(
-                loopforge_inference::InferenceError::InvalidShape(format!(
-                    "expected logits shape [1, 24], got {:?}",
-                    shape.as_ref()
-                )),
-            ));
+            return Err(DspError::Inference(InferenceError::invalid_shape(
+                "drone-v2 key logits",
+                "1 × 24",
+                format_tensor_shape(shape.as_ref()),
+            )));
         }
 
         let probs = softmax_24(logits);
@@ -283,12 +286,19 @@ impl KeyDetector for DroneV2KeyDetector {
 
     fn detect(&mut self, audio: &AudioBuffer) -> Result<KeyDetectionResult, DspError> {
         if audio.is_empty() {
-            return Err(DspError::InvalidInput(
-                "cannot detect key on an empty audio buffer".to_string(),
-            ));
+            return Err(DspError::EmptyAudio {
+                task: "key detection".to_string(),
+            });
         }
         let mono = audio.to_mono();
         let mono_22k = resample_mono(&mono, audio.sample_rate, DRONE_SR)?;
+        if mono_22k.is_empty() {
+            return Err(DspError::AudioTooShort {
+                task: "key detection".to_string(),
+                actual_ms: 0.0,
+                min_ms: 1.0,
+            });
+        }
         let core = self.cqt.extract_core_192(&mono_22k);
         self.detect_from_cqt_core(&core)
     }

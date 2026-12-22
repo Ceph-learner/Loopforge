@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use loopforge_audio::AudioProcessInfo;
-use loopforge_dsp::{KeyDetectionResult, KeyDetectorKind};
+use loopforge_dsp::{KeyDetectionResult, KeyDetectorKind, SeparationModelKind, StemKind};
 use loopforge_models::{DownloadProgress, ModelId, ModelStatus, all_model_specs};
 
 use crate::i18n::Language;
@@ -71,10 +72,12 @@ pub struct LoopforgeUiState {
     pub key_detector_kind: KeyDetectorKind,
     pub key_result: Option<KeyDetectionResult>,
 
-    // 2-stem separation
+    // Stem separation (2-stem MDX-Net or 6-stem HT-Demucs)
+    pub separation_model: SeparationModelKind,
+    pub last_stem_kinds: Vec<StemKind>,
+    pub export_selected: HashSet<StemKind>,
+    pub separation_progress: Option<(usize, usize)>,
     pub has_stems: bool,
-    pub export_vocals: bool,
-    pub export_instrumental: bool,
 
     // Drums & bass MIDI
     pub bpm: f32,
@@ -130,9 +133,15 @@ impl Default for LoopforgeUiState {
             waveform_peaks: Vec::new(),
             key_detector_kind: KeyDetectorKind::DroneV2,
             key_result: None,
+            separation_model: SeparationModelKind::MdxNet2Stem,
+            last_stem_kinds: SeparationModelKind::MdxNet2Stem.stem_kinds().to_vec(),
+            export_selected: SeparationModelKind::MdxNet2Stem
+                .stem_kinds()
+                .iter()
+                .copied()
+                .collect(),
+            separation_progress: None,
             has_stems: false,
-            export_vocals: true,
-            export_instrumental: true,
             bpm: 120.0,
             drum_hit_count: None,
             bass_note_count: None,
@@ -158,8 +167,10 @@ pub enum UiCommand {
     StopCapture,
     ExportRawWav,
     RunKeyDetection,
+    SelectSeparationModel(SeparationModelKind),
     RunStemSeparation,
     ExportSelectedStems,
+    ExportMixedStems,
     RunDrumTranscription,
     ExportDrumsMidi,
     RunBassTranscription,

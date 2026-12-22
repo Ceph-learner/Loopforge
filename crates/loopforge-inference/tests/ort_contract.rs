@@ -47,6 +47,7 @@ fn real_ort_loads_and_runs_drone_v2_when_runtime_available() {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/models/drone-v2.onnx");
     let mut managed = ManagedSession::load(&model_path, ProviderPreference::Auto, 1)
         .expect("failed to load drone-v2.onnx");
+    assert_eq!(managed.owner_thread(), std::thread::current().id());
 
     let input = Array3::<f32>::zeros((1, 192, 16));
     let tensor = ort::value::TensorRef::from_array_view(&input).unwrap();
@@ -61,4 +62,22 @@ fn real_ort_loads_and_runs_drone_v2_when_runtime_available() {
     assert_eq!(shape.as_ref(), &[1, 24]);
     assert_eq!(values.len(), 24);
     assert!(values.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn managed_session_is_neither_send_nor_sync() {
+    trait AmbiguousIfSend<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+
+    trait AmbiguousIfSync<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+    impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
+
+    <ManagedSession as AmbiguousIfSend<_>>::check();
+    <ManagedSession as AmbiguousIfSync<_>>::check();
 }

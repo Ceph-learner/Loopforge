@@ -34,7 +34,7 @@ pub enum ModelError {
     },
 
     #[error(
-        "Unknown model identifier '{0}'. Valid values: drone-v2, mdx-net-2stem, adtof-drums, sheetsage2-refined-key."
+        "Unknown model identifier '{0}'. Valid values: drone-v2, mdx-net-2stem, htdemucs-6s, adtof-drums, sheetsage2-refined-key."
     )]
     InvalidModelId(String),
 

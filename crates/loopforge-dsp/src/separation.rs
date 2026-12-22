@@ -2,18 +2,194 @@ use std::f32::consts::TAU;
 use std::path::Path;
 
 use loopforge_audio::{AudioBuffer, resample_buffer};
-use loopforge_inference::{ManagedSession, ProviderPreference};
-use ndarray::Array4;
+use loopforge_inference::{
+    InferenceError, ManagedSession, ProviderPreference, format_tensor_shape,
+};
+use ndarray::{Array3, Array4};
 use rustfft::{FftPlanner, num_complex::Complex};
 use serde::{Deserialize, Serialize};
 
 use crate::error::DspError;
 
-/// Two-stem separation output (Vocals + Instrumental).
+/// Supported separated stem identifiers across 2-stem MDX-Net and 6-stem HT-Demucs models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum StemKind {
+    Vocals,
+    Instrumental,
+    Drums,
+    Bass,
+    Other,
+    Guitar,
+    Piano,
+}
+
+impl StemKind {
+    pub fn file_suffix(self) -> &'static str {
+        match self {
+            Self::Vocals => "vocals",
+            Self::Instrumental => "instrumental",
+            Self::Drums => "drums",
+            Self::Bass => "bass",
+            Self::Other => "other",
+            Self::Guitar => "guitar",
+            Self::Piano => "piano",
+        }
+    }
+
+    pub fn display_name_en(self) -> &'static str {
+        match self {
+            Self::Vocals => "Vocals",
+            Self::Instrumental => "Instrumental",
+            Self::Drums => "Drums",
+            Self::Bass => "Bass",
+            Self::Other => "Other",
+            Self::Guitar => "Guitar",
+            Self::Piano => "Piano",
+        }
+    }
+
+    pub fn display_name_zh(self) -> &'static str {
+        match self {
+            Self::Vocals => "人声 (Vocals)",
+            Self::Instrumental => "伴奏 (Instrumental)",
+            Self::Drums => "鼓组 (Drums)",
+            Self::Bass => "贝斯 (Bass)",
+            Self::Other => "其他 (Other)",
+            Self::Guitar => "吉他 (Guitar)",
+            Self::Piano => "钢琴 (Piano)",
+        }
+    }
+}
+
+/// Canonical 2-stem output order for `MdxNet2StemSeparator`.
+pub const MDX_2STEM_KINDS: [StemKind; 2] = [StemKind::Vocals, StemKind::Instrumental];
+
+/// Canonical 6-stem output order for `StemSplitio/htdemucs-6s-onnx`.
+/// Note: `Vocals` is index 3, NOT index 0.
+pub const HTDEMUCS_6S_STEMS: [StemKind; 6] = [
+    StemKind::Drums,
+    StemKind::Bass,
+    StemKind::Other,
+    StemKind::Vocals,
+    StemKind::Guitar,
+    StemKind::Piano,
+];
+
+/// Fixed audio contract for `htdemucs_6s_fp16weights.onnx` (~7.8 s stereo segments at 44.1 kHz).
+pub const HTDEMUCS_6S_SAMPLE_RATE: u32 = 44_100;
+pub const HTDEMUCS_6S_SEGMENT_SAMPLES: usize = 343_980;
+pub const HTDEMUCS_6S_OVERLAP_RATIO: f32 = 0.25;
+
+/// Selectable separation backend model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum SeparationModelKind {
+    #[default]
+    MdxNet2Stem,
+    HtDemucs6s,
+}
+
+impl SeparationModelKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MdxNet2Stem => "mdx-net-2stem",
+            Self::HtDemucs6s => "htdemucs-6s",
+        }
+    }
+
+    pub fn stem_kinds(self) -> &'static [StemKind] {
+        match self {
+            Self::MdxNet2Stem => &MDX_2STEM_KINDS,
+            Self::HtDemucs6s => &HTDEMUCS_6S_STEMS,
+        }
+    }
+}
+
+/// Generalized multi-stem separation output covering both 2-stem and 6-stem models.
 #[derive(Debug, Clone)]
 pub struct SeparatedStems {
-    pub vocals: AudioBuffer,
-    pub instrumental: AudioBuffer,
+    stems: Vec<(StemKind, AudioBuffer)>,
+}
+
+impl SeparatedStems {
+    pub fn new(stems: Vec<(StemKind, AudioBuffer)>) -> Self {
+        Self { stems }
+    }
+
+    pub fn two_stem(vocals: AudioBuffer, instrumental: AudioBuffer) -> Self {
+        Self {
+            stems: vec![
+                (StemKind::Vocals, vocals),
+                (StemKind::Instrumental, instrumental),
+            ],
+        }
+    }
+
+    pub fn get(&self, kind: StemKind) -> Option<&AudioBuffer> {
+        self.stems
+            .iter()
+            .find_map(|(k, buf)| (*k == kind).then_some(buf))
+    }
+
+    pub fn vocals(&self) -> Option<&AudioBuffer> {
+        self.get(StemKind::Vocals)
+    }
+
+    pub fn instrumental(&self) -> Option<&AudioBuffer> {
+        self.get(StemKind::Instrumental)
+    }
+
+    pub fn kinds(&self) -> Vec<StemKind> {
+        self.stems.iter().map(|(k, _)| *k).collect()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (StemKind, &AudioBuffer)> {
+        self.stems.iter().map(|(k, buf)| (*k, buf))
+    }
+
+    pub fn len(&self) -> usize {
+        self.stems.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.stems.is_empty()
+    }
+
+    /// Sum the requested subset of stems into one stereo backing track (clamped to `[-1, 1]`).
+    pub fn mix_selected(&self, selected: &[StemKind]) -> Result<AudioBuffer, DspError> {
+        let mut chosen = Vec::new();
+        for &kind in selected {
+            if let Some(buf) = self.get(kind) {
+                chosen.push(buf.to_stereo());
+            }
+        }
+        if chosen.is_empty() {
+            return Err(DspError::InvalidInput(
+                "select at least one stem before exporting a combined mix".to_string(),
+            ));
+        }
+        let sample_rate = chosen[0].sample_rate;
+        let frames = chosen.iter().map(|b| b.frame_count()).min().unwrap_or(0);
+        if frames == 0 {
+            return Err(DspError::EmptyAudio {
+                task: "stem mix export".to_string(),
+            });
+        }
+        let mut mixed = vec![0.0_f32; frames * 2];
+        for buf in &chosen {
+            if buf.sample_rate != sample_rate {
+                return Err(DspError::InvalidInput(
+                    "cannot mix stems with mismatched sample rates".to_string(),
+                ));
+            }
+            for (dst, &src) in mixed.iter_mut().zip(&buf.samples[..frames * 2]) {
+                *dst += if src.is_finite() { src } else { 0.0 };
+            }
+        }
+        for s in &mut mixed {
+            *s = s.clamp(-1.0, 1.0);
+        }
+        Ok(AudioBuffer::new(mixed, sample_rate, 2))
+    }
 }
 
 /// Configuration for chunked MDX-Net 2-stem separation (`UVR-MDX-NET-Inst_HQ_3` defaults).
@@ -58,10 +234,19 @@ impl MdxConfig {
     }
 }
 
-/// Pluggable 2-stem source separation interface.
-pub trait StemSeparator: Send {
+/// Pluggable source separation interface.
+/// Implementations may hold single-thread-affine ONNX sessions and are intentionally not `Send`.
+pub trait StemSeparator {
     fn id(&self) -> &'static str;
-    fn separate(&mut self, mix: &AudioBuffer) -> Result<SeparatedStems, DspError>;
+    fn stem_kinds(&self) -> &'static [StemKind];
+    fn separate(&mut self, mix: &AudioBuffer) -> Result<SeparatedStems, DspError> {
+        self.separate_with_progress(mix, &mut |_, _| {})
+    }
+    fn separate_with_progress(
+        &mut self,
+        mix: &AudioBuffer,
+        on_progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<SeparatedStems, DspError>;
 }
 
 /// Periodic Hann window for COLA-compliant STFT/ISTFT.
@@ -220,8 +405,13 @@ pub fn mdx_istft_chunk(
 ) -> Result<(Vec<f32>, Vec<f32>), DspError> {
     let shape = spec.shape();
     if shape != [1, 4, cfg.dim_f, cfg.dim_t] {
+        let got = shape
+            .iter()
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>()
+            .join(" × ");
         return Err(DspError::InvalidInput(format!(
-            "mdx_istft_chunk expects [1, 4, {}, {}], got {shape:?}",
+            "mdx_istft_chunk expects 1 × 4 × {} × {}, got {got}",
             cfg.dim_f, cfg.dim_t
         )));
     }
@@ -313,16 +503,172 @@ pub fn derive_residual_stems(
     let primary_buf = AudioBuffer::new(primary_samples, mix.sample_rate, 2);
     let secondary_buf = AudioBuffer::new(secondary_samples, mix.sample_rate, 2);
     if primary_is_instrumental {
-        SeparatedStems {
-            vocals: secondary_buf,
-            instrumental: primary_buf,
-        }
+        SeparatedStems::two_stem(secondary_buf, primary_buf)
     } else {
-        SeparatedStems {
-            vocals: primary_buf,
-            instrumental: secondary_buf,
+        SeparatedStems::two_stem(primary_buf, secondary_buf)
+    }
+}
+
+/// Multi-stem overlap-add runner used by fixed-segment models such as `htdemucs_6s`.
+///
+/// Short clips (`total_frames <= chunk_frames`) are zero-padded to one segment and trimmed back
+/// with uniform weight `1.0`. Longer clips use linear crossfades with full leading/trailing edge
+/// weights so boundary samples are never attenuated toward zero.
+pub fn chunked_overlap_add_multi<F>(
+    mix: &AudioBuffer,
+    chunk_frames: usize,
+    overlap_ratio: f32,
+    num_stems: usize,
+    mut process_chunk: F,
+    on_progress: &mut dyn FnMut(usize, usize),
+) -> Result<Vec<AudioBuffer>, DspError>
+where
+    F: FnMut(&AudioBuffer) -> Result<Vec<AudioBuffer>, DspError>,
+{
+    if num_stems == 0 || chunk_frames < 2 {
+        return Err(DspError::InvalidInput(
+            "multi-stem overlap-add requires num_stems >= 1 and chunk_frames >= 2".to_string(),
+        ));
+    }
+    if mix.is_empty() {
+        return Err(DspError::EmptyAudio {
+            task: "multi-stem separation".to_string(),
+        });
+    }
+
+    let st = mix.to_stereo();
+    let total_frames = st.frame_count();
+    if total_frames <= chunk_frames {
+        let mut padded = Vec::with_capacity(chunk_frames * 2);
+        padded.extend_from_slice(&st.samples);
+        padded.resize(chunk_frames * 2, 0.0);
+        let chunk_buf = AudioBuffer::new(padded, st.sample_rate, 2);
+        let raw_stems = process_chunk(&chunk_buf)?;
+        if raw_stems.len() != num_stems {
+            return Err(DspError::ProcessingFailed(format!(
+                "chunk processor returned {} stems, expected {num_stems}",
+                raw_stems.len()
+            )));
+        }
+        let mut trimmed = Vec::with_capacity(num_stems);
+        for stem in raw_stems {
+            let mut s = stem.to_stereo();
+            if s.frame_count() < total_frames {
+                return Err(DspError::ProcessingFailed(
+                    "chunk processor returned fewer frames than input audio".to_string(),
+                ));
+            }
+            s.samples.truncate(total_frames * 2);
+            trimmed.push(s);
+        }
+        on_progress(1, 1);
+        return Ok(trimmed);
+    }
+
+    let overlap_ratio = overlap_ratio.clamp(0.0, 0.5);
+    let overlap_frames = (chunk_frames as f32 * overlap_ratio).round() as usize;
+    let step = (chunk_frames - overlap_frames).max(1);
+
+    let mut total_chunks = 0_usize;
+    let mut probe_pos = 0_usize;
+    while probe_pos < total_frames {
+        total_chunks += 1;
+        if probe_pos + chunk_frames >= total_frames {
+            break;
+        }
+        probe_pos += step;
+    }
+
+    let mut chunk_win = vec![1.0_f32; chunk_frames];
+    if overlap_frames > 0 {
+        for (i, w) in chunk_win.iter_mut().enumerate().take(overlap_frames) {
+            *w = (i as f32 + 0.5) / overlap_frames as f32;
+        }
+        for i in 0..overlap_frames {
+            let rev = chunk_frames - 1 - i;
+            chunk_win[rev] = (i as f32 + 0.5) / overlap_frames as f32;
         }
     }
+
+    let mut out_l: Vec<Vec<f32>> = (0..num_stems)
+        .map(|_| vec![0.0_f32; total_frames])
+        .collect();
+    let mut out_r: Vec<Vec<f32>> = (0..num_stems)
+        .map(|_| vec![0.0_f32; total_frames])
+        .collect();
+    let mut weight_acc = vec![0.0_f32; total_frames];
+
+    let mut pos = 0_usize;
+    let mut chunk_idx = 0_usize;
+    while pos < total_frames {
+        let end = (pos + chunk_frames).min(total_frames);
+        let len = end - pos;
+        let mut chunk_samples = Vec::with_capacity(chunk_frames * 2);
+        chunk_samples.extend_from_slice(&st.samples[pos * 2..end * 2]);
+        if len < chunk_frames {
+            chunk_samples.resize(chunk_frames * 2, 0.0);
+        }
+
+        let chunk_buf = AudioBuffer::new(chunk_samples, st.sample_rate, 2);
+        let raw_stems = process_chunk(&chunk_buf)?;
+        if raw_stems.len() != num_stems {
+            return Err(DspError::ProcessingFailed(format!(
+                "chunk processor returned {} stems, expected {num_stems}",
+                raw_stems.len()
+            )));
+        }
+
+        let is_first = pos == 0;
+        let is_last = end == total_frames;
+        let mut proc_stems = Vec::with_capacity(num_stems);
+        for stem in raw_stems {
+            let s = stem.to_stereo();
+            if s.frame_count() < len {
+                return Err(DspError::ProcessingFailed(
+                    "chunk processor returned fewer frames than input chunk".to_string(),
+                ));
+            }
+            proc_stems.push(s);
+        }
+
+        for i in 0..len {
+            let w = if (is_first && i < overlap_frames)
+                || (is_last && i >= len.saturating_sub(overlap_frames))
+            {
+                1.0
+            } else {
+                chunk_win[i]
+            };
+            weight_acc[pos + i] += w;
+            for s_idx in 0..num_stems {
+                out_l[s_idx][pos + i] += proc_stems[s_idx].samples[i * 2] * w;
+                out_r[s_idx][pos + i] += proc_stems[s_idx].samples[i * 2 + 1] * w;
+            }
+        }
+
+        chunk_idx += 1;
+        on_progress(chunk_idx, total_chunks);
+        if is_last {
+            break;
+        }
+        pos += step;
+    }
+
+    let mut outputs = Vec::with_capacity(num_stems);
+    for s_idx in 0..num_stems {
+        let mut interleaved = Vec::with_capacity(total_frames * 2);
+        for i in 0..total_frames {
+            let inv = if weight_acc[i] > 1e-6 {
+                1.0 / weight_acc[i]
+            } else {
+                1.0
+            };
+            interleaved.push(out_l[s_idx][i] * inv);
+            interleaved.push(out_r[s_idx][i] * inv);
+        }
+        outputs.push(AudioBuffer::new(interleaved, st.sample_rate, 2));
+    }
+    Ok(outputs)
 }
 
 /// Process a stereo `AudioBuffer` in fixed overlap-add chunks (default 6 s, 25% overlap)
@@ -471,24 +817,24 @@ impl MdxNet2StemSeparator {
             }
         }
 
-        let input_tensor = ort::value::TensorRef::from_array_view(&spek)
-            .map_err(|err| loopforge_inference::InferenceError::ExecutionFailed(err.to_string()))?;
+        let input_tensor = ort::value::TensorRef::from_array_view(&spek).map_err(|err| {
+            InferenceError::execution_failed("MDX-Net input tensor creation", err)
+        })?;
         let outputs = self
             .session
             .session_mut()
             .run(ort::inputs![self.input_name.as_str() => input_tensor])
-            .map_err(|err| loopforge_inference::InferenceError::ExecutionFailed(err.to_string()))?;
+            .map_err(|err| InferenceError::execution_failed("MDX-Net stem separation", err))?;
         let (shape, values) = outputs[self.output_name.as_str()]
             .try_extract_tensor::<f32>()
-            .map_err(|err| loopforge_inference::InferenceError::ExecutionFailed(err.to_string()))?;
+            .map_err(|err| InferenceError::execution_failed("MDX-Net output extraction", err))?;
         let expected_shape = [1_i64, 4, self.config.dim_f as i64, self.config.dim_t as i64];
         if shape.as_ref() != expected_shape {
-            return Err(DspError::Inference(
-                loopforge_inference::InferenceError::InvalidShape(format!(
-                    "expected MDX output shape {expected_shape:?}, got {:?}",
-                    shape.as_ref()
-                )),
-            ));
+            return Err(DspError::Inference(InferenceError::invalid_shape(
+                "MDX-Net spectrum output",
+                format_tensor_shape(&expected_shape),
+                format_tensor_shape(shape.as_ref()),
+            )));
         }
 
         let pred_spec = Array4::from_shape_vec(
@@ -506,11 +852,19 @@ impl StemSeparator for MdxNet2StemSeparator {
         "mdx-net-2stem"
     }
 
-    fn separate(&mut self, mix: &AudioBuffer) -> Result<SeparatedStems, DspError> {
+    fn stem_kinds(&self) -> &'static [StemKind] {
+        &MDX_2STEM_KINDS
+    }
+
+    fn separate_with_progress(
+        &mut self,
+        mix: &AudioBuffer,
+        on_progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<SeparatedStems, DspError> {
         if mix.is_empty() {
-            return Err(DspError::InvalidInput(
-                "cannot separate an empty audio buffer".to_string(),
-            ));
+            return Err(DspError::EmptyAudio {
+                task: "2-stem separation".to_string(),
+            });
         }
         let orig_rate = mix.sample_rate;
         let mix_stereo = mix.to_stereo();
@@ -521,6 +875,13 @@ impl StemSeparator for MdxNet2StemSeparator {
         };
 
         let n_sample = mix_44k.frame_count();
+        if n_sample == 0 {
+            return Err(DspError::AudioTooShort {
+                task: "2-stem separation".to_string(),
+                actual_ms: 0.0,
+                min_ms: 1.0,
+            });
+        }
         let planar = mix_44k.to_planar();
         let chunk_size = self.config.chunk_frames();
         let trim = self.config.trim_frames();
@@ -539,6 +900,16 @@ impl StemSeparator for MdxNet2StemSeparator {
         let step = (((1.0 - overlap) * chunk_size as f32).round() as usize).max(1);
         let win = hann_window(chunk_size);
 
+        let mut total_chunks = 0_usize;
+        let mut probe = 0_usize;
+        while probe < padded_len {
+            total_chunks += 1;
+            if probe + chunk_size >= padded_len {
+                break;
+            }
+            probe += step;
+        }
+
         let mut acc_l = vec![0.0_f32; padded_len];
         let mut acc_r = vec![0.0_f32; padded_len];
         let mut div = vec![0.0_f32; padded_len];
@@ -546,6 +917,7 @@ impl StemSeparator for MdxNet2StemSeparator {
         let mut chunk_r = vec![0.0_f32; chunk_size];
 
         let mut start = 0_usize;
+        let mut done = 0_usize;
         while start < padded_len {
             let end = (start + chunk_size).min(padded_len);
             let actual = end - start;
@@ -561,6 +933,8 @@ impl StemSeparator for MdxNet2StemSeparator {
                 acc_r[start + i] += pred_r[i] * w;
                 div[start + i] += w;
             }
+            done += 1;
+            on_progress(done, total_chunks);
             if end == padded_len {
                 break;
             }
@@ -583,12 +957,204 @@ impl StemSeparator for MdxNet2StemSeparator {
         );
 
         if orig_rate != self.config.sample_rate {
-            Ok(SeparatedStems {
-                vocals: resample_buffer(&stems_44k.vocals, orig_rate)?,
-                instrumental: resample_buffer(&stems_44k.instrumental, orig_rate)?,
-            })
+            let vocals = resample_buffer(
+                stems_44k
+                    .vocals()
+                    .expect("2-stem output always contains vocals"),
+                orig_rate,
+            )?;
+            let instrumental = resample_buffer(
+                stems_44k
+                    .instrumental()
+                    .expect("2-stem output always contains instrumental"),
+                orig_rate,
+            )?;
+            Ok(SeparatedStems::two_stem(vocals, instrumental))
         } else {
             Ok(stems_44k)
         }
+    }
+}
+
+/// Pack a stereo 44.1 kHz segment of length `HTDEMUCS_6S_SEGMENT_SAMPLES` into `[1, 2, 343980]`.
+pub fn pack_htdemucs_chunk(chunk: &AudioBuffer) -> Result<Array3<f32>, DspError> {
+    let st = chunk.to_stereo();
+    if st.frame_count() != HTDEMUCS_6S_SEGMENT_SAMPLES {
+        return Err(DspError::InvalidInput(format!(
+            "htdemucs_6s expects {HTDEMUCS_6S_SEGMENT_SAMPLES} stereo frames per segment, got {}",
+            st.frame_count()
+        )));
+    }
+    let mut tensor = Array3::<f32>::zeros((1, 2, HTDEMUCS_6S_SEGMENT_SAMPLES));
+    for i in 0..HTDEMUCS_6S_SEGMENT_SAMPLES {
+        let l = st.samples[i * 2];
+        let r = st.samples[i * 2 + 1];
+        tensor[[0, 0, i]] = if l.is_finite() {
+            l.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        tensor[[0, 1, i]] = if r.is_finite() {
+            r.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+    Ok(tensor)
+}
+
+/// Unpack a `[1, 6, 2, 343980]` `htdemucs_6s` output tensor into six stereo `AudioBuffer`s
+/// matching `HTDEMUCS_6S_STEMS` (`[drums, bass, other, vocals, guitar, piano]`).
+pub fn unpack_htdemucs_output(
+    shape: &[i64],
+    values: &[f32],
+    sample_rate: u32,
+) -> Result<Vec<AudioBuffer>, DspError> {
+    let expected = [1_i64, 6, 2, HTDEMUCS_6S_SEGMENT_SAMPLES as i64];
+    let expected_len = 6 * 2 * HTDEMUCS_6S_SEGMENT_SAMPLES;
+    if shape != expected || values.len() != expected_len {
+        return Err(DspError::Inference(InferenceError::invalid_shape(
+            "htdemucs_6s stems output",
+            format_tensor_shape(&expected),
+            format_tensor_shape(shape),
+        )));
+    }
+
+    let ch_stride = HTDEMUCS_6S_SEGMENT_SAMPLES;
+    let stem_stride = 2 * ch_stride;
+    let mut stems = Vec::with_capacity(6);
+    for s_idx in 0..6 {
+        let base_l = s_idx * stem_stride;
+        let base_r = base_l + ch_stride;
+        let mut interleaved = Vec::with_capacity(HTDEMUCS_6S_SEGMENT_SAMPLES * 2);
+        for i in 0..HTDEMUCS_6S_SEGMENT_SAMPLES {
+            let l = values[base_l + i];
+            let r = values[base_r + i];
+            interleaved.push(if l.is_finite() { l } else { 0.0 });
+            interleaved.push(if r.is_finite() { r } else { 0.0 });
+        }
+        stems.push(AudioBuffer::new(interleaved, sample_rate, 2));
+    }
+    Ok(stems)
+}
+
+/// 6-stem `htdemucs_6s` ONNX separator (`drums`, `bass`, `other`, `vocals`, `guitar`, `piano`).
+///
+/// STFT and ISTFT are embedded inside the ONNX graph (`StemSplitio/htdemucs-6s-onnx`), so no
+/// host-side spectral transform is required. The single-owner `ManagedSession` keeps inference
+/// strictly confined to the thread that loaded the model.
+pub struct HtDemucs6sSeparator {
+    session: ManagedSession,
+    input_name: String,
+    output_name: String,
+}
+
+impl HtDemucs6sSeparator {
+    pub fn load(
+        model_path: &Path,
+        preference: ProviderPreference,
+        intra_threads: usize,
+    ) -> Result<Self, DspError> {
+        let mut session = ManagedSession::load(model_path, preference, intra_threads)?;
+        let sess = session.session_mut();
+        let input_name = sess
+            .inputs()
+            .iter()
+            .find(|i| i.name() == "mix")
+            .or_else(|| sess.inputs().first())
+            .map(|i| i.name().to_string())
+            .ok_or_else(|| {
+                DspError::ProcessingFailed("htdemucs_6s model has no input tensor".to_string())
+            })?;
+        let output_name = sess
+            .outputs()
+            .iter()
+            .find(|o| o.name() == "stems")
+            .or_else(|| sess.outputs().first())
+            .map(|o| o.name().to_string())
+            .ok_or_else(|| {
+                DspError::ProcessingFailed("htdemucs_6s model has no output tensor".to_string())
+            })?;
+        Ok(Self {
+            session,
+            input_name,
+            output_name,
+        })
+    }
+
+    fn run_segment(&mut self, chunk: &AudioBuffer) -> Result<Vec<AudioBuffer>, DspError> {
+        let input = pack_htdemucs_chunk(chunk)?;
+        let input_tensor = ort::value::TensorRef::from_array_view(&input).map_err(|err| {
+            InferenceError::execution_failed("htdemucs_6s input tensor creation", err)
+        })?;
+        let outputs = self
+            .session
+            .session_mut()
+            .run(ort::inputs![self.input_name.as_str() => input_tensor])
+            .map_err(|err| {
+                InferenceError::execution_failed("htdemucs_6s 6-stem separation", err)
+            })?;
+        let (shape, values) = outputs[self.output_name.as_str()]
+            .try_extract_tensor::<f32>()
+            .map_err(|err| {
+                InferenceError::execution_failed("htdemucs_6s output extraction", err)
+            })?;
+        unpack_htdemucs_output(shape.as_ref(), values, HTDEMUCS_6S_SAMPLE_RATE)
+    }
+}
+
+impl StemSeparator for HtDemucs6sSeparator {
+    fn id(&self) -> &'static str {
+        "htdemucs-6s"
+    }
+
+    fn stem_kinds(&self) -> &'static [StemKind] {
+        &HTDEMUCS_6S_STEMS
+    }
+
+    fn separate_with_progress(
+        &mut self,
+        mix: &AudioBuffer,
+        on_progress: &mut dyn FnMut(usize, usize),
+    ) -> Result<SeparatedStems, DspError> {
+        if mix.is_empty() {
+            return Err(DspError::EmptyAudio {
+                task: "6-stem separation".to_string(),
+            });
+        }
+        let orig_rate = mix.sample_rate;
+        let mix_stereo = mix.to_stereo();
+        let mix_44k = if mix_stereo.sample_rate != HTDEMUCS_6S_SAMPLE_RATE {
+            resample_buffer(&mix_stereo, HTDEMUCS_6S_SAMPLE_RATE)?
+        } else {
+            mix_stereo
+        };
+        if mix_44k.frame_count() == 0 {
+            return Err(DspError::AudioTooShort {
+                task: "6-stem separation".to_string(),
+                actual_ms: 0.0,
+                min_ms: 1.0,
+            });
+        }
+
+        let raw_stems = chunked_overlap_add_multi(
+            &mix_44k,
+            HTDEMUCS_6S_SEGMENT_SAMPLES,
+            HTDEMUCS_6S_OVERLAP_RATIO,
+            HTDEMUCS_6S_STEMS.len(),
+            |chunk| self.run_segment(chunk),
+            on_progress,
+        )?;
+
+        let mut labeled = Vec::with_capacity(HTDEMUCS_6S_STEMS.len());
+        for (kind, buf) in HTDEMUCS_6S_STEMS.iter().copied().zip(raw_stems) {
+            let final_buf = if orig_rate != HTDEMUCS_6S_SAMPLE_RATE {
+                resample_buffer(&buf, orig_rate)?
+            } else {
+                buf
+            };
+            labeled.push((kind, final_buf));
+        }
+        Ok(SeparatedStems::new(labeled))
     }
 }

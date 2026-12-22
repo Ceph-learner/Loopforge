@@ -9,7 +9,7 @@ pub mod views;
 pub mod widgets;
 
 pub use i18n::{Language, UiText, text_for};
-pub use icons::Icon;
+pub use icons::{Icon, brand_mark_image};
 pub use state::{ActionBanner, BannerKind, LoopforgeUiState, ModelRowState, SourceMode, UiCommand};
 pub use theme::{DesignTokens, ThemeMode, apply_theme, load_system_cjk_fonts};
 pub use views::render_root;

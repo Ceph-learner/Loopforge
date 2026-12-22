@@ -6,22 +6,139 @@ use crate::icons::Icon;
 use crate::state::{ActionBanner, BannerKind};
 use crate::theme::DesignTokens;
 
+/// Resolved visual palette for a button state (exposed for headless contrast checks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ButtonStyle {
+    pub fill: Color32,
+    pub stroke: Color32,
+    pub fg: Color32,
+}
+
+/// Shared muted style for disabled buttons across primary, secondary, and icon variants.
+pub fn disabled_button_style(t: &DesignTokens) -> ButtonStyle {
+    ButtonStyle {
+        fill: t.bg_canvas,
+        stroke: t.border.gamma_multiply(0.75),
+        fg: t.text_muted,
+    }
+}
+
+/// Visual style for framed icon buttons in elevated toolbars and banners.
+pub fn icon_button_style(t: &DesignTokens, enabled: bool) -> ButtonStyle {
+    if enabled {
+        ButtonStyle {
+            fill: t.bg_elevated,
+            stroke: t.border,
+            fg: t.text_strong,
+        }
+    } else {
+        disabled_button_style(t)
+    }
+}
+
+/// Framed icon button with consistent surface contrast and hover/active states in both themes.
+pub fn icon_button(
+    ui: &mut Ui,
+    t: &DesignTokens,
+    icon: Icon,
+    icon_size: f32,
+    enabled: bool,
+) -> egui::Response {
+    let style = icon_button_style(t, enabled);
+    let side = (icon_size + 14.0).max(28.0);
+    let mut btn = egui::Button::image(icon.image(icon_size, style.fg))
+        .min_size(Vec2::splat(side))
+        .corner_radius(CornerRadius::same(t.radius_sm));
+    if !enabled {
+        btn = btn.fill(style.fill).stroke(Stroke::new(1.0, style.stroke));
+    }
+    ui.add_enabled(enabled, btn)
+}
+
 /// Flat card container with 1 px hairline border (no heavy drop shadows).
 pub fn card_frame(t: &DesignTokens) -> Frame {
     Frame::new()
         .fill(t.bg_panel)
         .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(t.radius_lg))
-        .inner_margin(Margin::same(t.space_lg as i8))
+        .inner_margin(Margin::same(t.space_md as i8))
+}
+
+/// Emphasized card container highlighting the primary workflow section with a single accent border.
+pub fn emphasized_card_frame(t: &DesignTokens) -> Frame {
+    Frame::new()
+        .fill(t.bg_panel)
+        .stroke(Stroke::new(1.0, t.accent.gamma_multiply(0.55)))
+        .corner_radius(CornerRadius::same(t.radius_lg))
+        .inner_margin(Margin::same(t.space_md as i8))
+}
+
+/// Visual style for solid accent primary buttons.
+pub fn primary_button_style(t: &DesignTokens, enabled: bool) -> ButtonStyle {
+    if enabled {
+        ButtonStyle {
+            fill: t.accent,
+            stroke: t.accent,
+            fg: Color32::WHITE,
+        }
+    } else {
+        disabled_button_style(t)
+    }
+}
+
+/// Visual style for bordered secondary buttons.
+pub fn secondary_button_style(t: &DesignTokens, enabled: bool) -> ButtonStyle {
+    if enabled {
+        ButtonStyle {
+            fill: t.bg_elevated,
+            stroke: t.border,
+            fg: t.text_primary,
+        }
+    } else {
+        disabled_button_style(t)
+    }
+}
+
+/// Bordered container frame for inline numeric controls such as BPM `DragValue`.
+pub fn numeric_input_frame(t: &DesignTokens) -> Frame {
+    Frame::new()
+        .fill(t.bg_elevated)
+        .stroke(Stroke::new(1.0, t.border_strong))
+        .corner_radius(CornerRadius::same(t.radius_sm))
+        .inner_margin(Margin::symmetric(8, 3))
 }
 
 /// Primary solid accent button (use at most once per logical view region).
 pub fn primary_button(ui: &mut Ui, t: &DesignTokens, label: &str, enabled: bool) -> egui::Response {
-    let btn = egui::Button::new(egui::RichText::new(label).color(Color32::WHITE).strong())
-        .fill(if enabled { t.accent } else { t.bg_elevated })
-        .stroke(Stroke::new(1.0, if enabled { t.accent } else { t.border }))
-        .corner_radius(CornerRadius::same(t.radius_md));
-    ui.add_enabled(enabled, btn)
+    let style = primary_button_style(t, enabled);
+    if enabled {
+        ui.scope(|ui| {
+            let v = ui.visuals_mut();
+            v.widgets.inactive.bg_fill = t.accent;
+            v.widgets.inactive.weak_bg_fill = t.accent;
+            v.widgets.inactive.bg_stroke = Stroke::new(1.0, t.accent);
+            v.widgets.inactive.fg_stroke = Stroke::new(1.0, style.fg);
+            v.widgets.hovered.bg_fill = t.accent_hover;
+            v.widgets.hovered.weak_bg_fill = t.accent_hover;
+            v.widgets.hovered.bg_stroke = Stroke::new(1.0, t.accent_hover);
+            v.widgets.hovered.fg_stroke = Stroke::new(1.0, style.fg);
+            v.widgets.active.bg_fill = t.accent;
+            v.widgets.active.weak_bg_fill = t.accent;
+            v.widgets.active.bg_stroke = Stroke::new(1.0, t.text_strong);
+            v.widgets.active.fg_stroke = Stroke::new(1.0, style.fg);
+            ui.add(
+                egui::Button::new(egui::RichText::new(label).color(style.fg).strong())
+                    .corner_radius(CornerRadius::same(t.radius_sm)),
+            )
+        })
+        .inner
+    } else {
+        let btn = egui::Button::new(egui::RichText::new(label).color(style.fg).strong())
+            .fill(style.fill)
+            .stroke(Stroke::new(1.0, style.stroke))
+            .corner_radius(CornerRadius::same(t.radius_sm));
+        ui.add_enabled(false, btn)
+    }
 }
 
 /// Secondary bordered elevated button.
@@ -31,10 +148,12 @@ pub fn secondary_button(
     label: &str,
     enabled: bool,
 ) -> egui::Response {
-    let btn = egui::Button::new(egui::RichText::new(label).color(t.text_primary))
-        .fill(t.bg_elevated)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(t.radius_md));
+    let style = secondary_button_style(t, enabled);
+    let mut btn = egui::Button::new(egui::RichText::new(label).color(style.fg))
+        .corner_radius(CornerRadius::same(t.radius_sm));
+    if !enabled {
+        btn = btn.fill(style.fill).stroke(Stroke::new(1.0, style.stroke));
+    }
     ui.add_enabled(enabled, btn)
 }
 
@@ -80,6 +199,31 @@ pub fn waveform_view(
     );
 
     if peaks.is_empty() {
+        let dash_rect = rect.shrink(6.0);
+        paint_dashed_rect(
+            &painter,
+            dash_rect,
+            Stroke::new(1.0, t.border_strong.gamma_multiply(0.65)),
+            6.0,
+            4.0,
+        );
+        // Subtle decorative waveform silhouette so empty space reads immediately as an audio view.
+        let bars: [f32; 24] = [
+            0.14, 0.24, 0.42, 0.28, 0.56, 0.72, 0.46, 0.30, 0.62, 0.84, 0.58, 0.36, 0.52, 0.78,
+            0.66, 0.38, 0.28, 0.50, 0.64, 0.40, 0.26, 0.32, 0.18, 0.12,
+        ];
+        let inner = rect.shrink2(Vec2::new(28.0, 18.0));
+        let bar_step = inner.width() / bars.len() as f32;
+        let max_half = inner.height() * 0.42;
+        let sil_stroke = Stroke::new(
+            (bar_step * 0.36).clamp(1.5, 4.0),
+            t.text_muted.gamma_multiply(0.18),
+        );
+        for (i, amp) in bars.iter().enumerate() {
+            let x = inner.left() + (i as f32 + 0.5) * bar_step;
+            let dy = amp * max_half;
+            painter.line_segment([pos2(x, mid_y - dy), pos2(x, mid_y + dy)], sil_stroke);
+        }
         painter.text(
             rect.center(),
             Align2::CENTER_CENTER,
@@ -135,7 +279,7 @@ pub fn actionable_banner(ui: &mut Ui, t: &DesignTokens, banner: &ActionBanner) -
     Frame::new()
         .fill(accent.gamma_multiply(0.12))
         .stroke(Stroke::new(1.0, accent.gamma_multiply(0.6)))
-        .corner_radius(CornerRadius::same(t.radius_md))
+        .corner_radius(CornerRadius::same(t.radius_sm))
         .inner_margin(Margin::symmetric(12, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -153,14 +297,34 @@ pub fn actionable_banner(ui: &mut Ui, t: &DesignTokens, banner: &ActionBanner) -
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(egui::Button::image(Icon::X.image(14.0, t.text_muted)).frame(false))
-                        .clicked()
-                    {
+                    if icon_button(ui, t, Icon::X, 14.0, true).clicked() {
                         dismissed = true;
                     }
                 });
             });
         });
     dismissed
+}
+
+fn paint_dashed_rect(painter: &egui::Painter, rect: Rect, stroke: Stroke, dash: f32, gap: f32) {
+    let edges = [
+        (rect.left_top(), rect.right_top()),
+        (rect.right_top(), rect.right_bottom()),
+        (rect.right_bottom(), rect.left_bottom()),
+        (rect.left_bottom(), rect.left_top()),
+    ];
+    for (start, end) in edges {
+        let delta = end - start;
+        let len = delta.length();
+        if len <= 0.5 {
+            continue;
+        }
+        let dir = delta / len;
+        let mut d = 0.0_f32;
+        while d < len {
+            let seg_end = (d + dash).min(len);
+            painter.line_segment([start + dir * d, start + dir * seg_end], stroke);
+            d += dash + gap;
+        }
+    }
 }

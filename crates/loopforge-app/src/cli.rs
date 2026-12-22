@@ -4,7 +4,8 @@ use std::str::FromStr;
 use loopforge_audio::{decode_file, list_capturable_processes, resample_buffer, write_wav_f32};
 use loopforge_dsp::{
     AdtofDrumTranscriber, AdtofPeakConfig, BassTranscriber, DroneV2KeyDetector, DrumTranscriber,
-    KeyDetector, MdxConfig, MdxNet2StemSeparator, StemSeparator, write_bass_midi, write_drums_midi,
+    HtDemucs6sSeparator, KeyDetector, MdxConfig, MdxNet2StemSeparator, SeparationModelKind,
+    StemSeparator, write_bass_midi, write_drums_midi,
 };
 use loopforge_inference::{ProviderPreference, ensure_ort_initialized, probe_runtime};
 use loopforge_models::{ModelId, ModelStatus, ModelStore, all_model_specs};
@@ -75,7 +76,7 @@ fn print_help() {
          --import-model <id> <file>                       Verify SHA-256 and import local model file\n  \
          --export-wav <input> <output.wav> [--rate <hz>]  Decode, optionally resample, export WAV\n  \
          --detect-key <input>                             Run drone-v2 key detection (JSON)\n  \
-         --separate-stems <input> <out_dir>               Run MDX-Net 2-stem separation to WAV\n  \
+         --separate-stems <input> <out_dir> [--model mdx-net-2stem|htdemucs-6s]  Separate stems to WAV\n  \
          --transcribe-drums <input> <out.mid> [--bpm <f>] Run ADTOF drum MIDI transcription\n  \
          --transcribe-bass <input> <out.mid> [--bpm <f>]  Run pure-Rust pYIN+Viterbi bass MIDI",
         env!("CARGO_PKG_VERSION")
@@ -200,40 +201,83 @@ fn cmd_detect_key(args: &[String]) -> Result<(), String> {
 }
 
 fn cmd_separate_stems(args: &[String]) -> Result<(), String> {
-    if args.len() != 2 {
-        return Err("usage: --separate-stems <input> <out_dir>".to_string());
+    if args.len() < 2 {
+        return Err(
+            "usage: --separate-stems <input> <out_dir> [--model mdx-net-2stem|htdemucs-6s]"
+                .to_string(),
+        );
     }
     let input = PathBuf::from(&args[0]);
     let out_dir = PathBuf::from(&args[1]);
-    let store = ModelStore::default_store().map_err(|e| e.to_string())?;
-    let ModelStatus::Ready { path, .. } = store.status(ModelId::MdxNet2Stem) else {
-        return Err(
-            "UVR-MDX-NET-Inst_HQ_3.onnx is not installed or failed verification. Import or download it first via the Model Manager or --import-model mdx-net-2stem <file>."
-                .to_string(),
-        );
-    };
-    ensure_ort_initialized(None, Some(store.root())).map_err(|e| e.to_string())?;
+    let mut model = SeparationModelKind::MdxNet2Stem;
+    let mut i = 2;
+    while i < args.len() {
+        if args[i] == "--model" && i + 1 < args.len() {
+            model = match args[i + 1].trim().to_ascii_lowercase().as_str() {
+                "mdx-net-2stem" | "mdx-net" | "mdx" | "2stem" | "2-stem" => {
+                    SeparationModelKind::MdxNet2Stem
+                }
+                "htdemucs-6s" | "htdemucs_6s" | "6stem" | "6-stem" => {
+                    SeparationModelKind::HtDemucs6s
+                }
+                other => {
+                    return Err(format!(
+                        "unknown separation model '{other}'. Use mdx-net-2stem or htdemucs-6s."
+                    ));
+                }
+            };
+            i += 2;
+        } else {
+            return Err(format!("unexpected argument '{}'", args[i]));
+        }
+    }
 
+    let store = ModelStore::default_store().map_err(|e| e.to_string())?;
     let audio = decode_file(&input).map_err(|e| e.to_string())?;
-    let mut sep =
-        MdxNet2StemSeparator::load(&path, MdxConfig::default(), ProviderPreference::Auto, 2)
+    let stems = match model {
+        SeparationModelKind::MdxNet2Stem => {
+            let ModelStatus::Ready { path, .. } = store.status(ModelId::MdxNet2Stem) else {
+                return Err(
+                    "UVR-MDX-NET-Inst_HQ_3.onnx is not installed or failed verification. Import or download it first via the Model Manager or --import-model mdx-net-2stem <file>."
+                        .to_string(),
+                );
+            };
+            ensure_ort_initialized(None, Some(store.root())).map_err(|e| e.to_string())?;
+            let mut sep = MdxNet2StemSeparator::load(
+                &path,
+                MdxConfig::default(),
+                ProviderPreference::Auto,
+                2,
+            )
             .map_err(|e| e.to_string())?;
-    let stems = sep.separate(&audio).map_err(|e| e.to_string())?;
+            sep.separate(&audio).map_err(|e| e.to_string())?
+        }
+        SeparationModelKind::HtDemucs6s => {
+            let ModelStatus::Ready { path, .. } = store.status(ModelId::HtDemucs6s) else {
+                return Err(
+                    "htdemucs_6s_fp16weights.onnx is not installed or failed verification. Import or download it first via the Model Manager or --import-model htdemucs-6s <file>."
+                        .to_string(),
+                );
+            };
+            ensure_ort_initialized(None, Some(store.root())).map_err(|e| e.to_string())?;
+            let mut sep = HtDemucs6sSeparator::load(&path, ProviderPreference::Auto, 2)
+                .map_err(|e| e.to_string())?;
+            sep.separate(&audio).map_err(|e| e.to_string())?
+        }
+    };
 
     std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
     let stem_base = input
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("loopforge");
-    let v_path = out_dir.join(format!("{stem_base}_vocals.wav"));
-    let i_path = out_dir.join(format!("{stem_base}_instrumental.wav"));
-    write_wav_f32(&v_path, &stems.vocals).map_err(|e| e.to_string())?;
-    write_wav_f32(&i_path, &stems.instrumental).map_err(|e| e.to_string())?;
-    println!(
-        "Exported stems:\n  {}\n  {}",
-        v_path.display(),
-        i_path.display()
-    );
+    let mut written = Vec::new();
+    for (kind, buf) in stems.iter() {
+        let out_path = out_dir.join(format!("{stem_base}_{}.wav", kind.file_suffix()));
+        write_wav_f32(&out_path, buf).map_err(|e| e.to_string())?;
+        written.push(format!("  {}", out_path.display()));
+    }
+    println!("Exported stems:\n{}", written.join("\n"));
     Ok(())
 }
 

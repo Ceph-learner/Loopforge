@@ -18,8 +18,8 @@ impl ThemeMode {
     }
 }
 
-/// Loopforge design tokens inspired by `ui-vault`'s `kiro-dark` hierarchy
-/// and `shadcn-tokens` derived border radius scale (`radius_base = 8.0`).
+/// Loopforge design tokens: dark-first ultra-dark palette with a single accent color,
+/// two global corner radii (`radius_sm` / `radius_lg`), and a 3-step 4/8/16 spacing grid.
 #[derive(Debug, Clone, Copy)]
 pub struct DesignTokens {
     pub bg_canvas: Color32,
@@ -38,70 +38,58 @@ pub struct DesignTokens {
     pub warn: Color32,
     pub danger: Color32,
     pub radius_sm: u8,
-    pub radius_md: u8,
     pub radius_lg: u8,
-    pub radius_xl: u8,
     pub space_xs: f32,
     pub space_sm: f32,
     pub space_md: f32,
-    pub space_lg: f32,
-    pub space_xl: f32,
 }
 
 impl DesignTokens {
     pub const fn for_mode(mode: ThemeMode) -> Self {
         match mode {
             ThemeMode::Dark => Self {
-                bg_canvas: Color32::from_rgb(0x19, 0x16, 0x1D),
-                bg_panel: Color32::from_rgb(0x21, 0x1D, 0x25),
-                bg_elevated: Color32::from_rgb(0x28, 0x24, 0x2E),
-                bg_hover: Color32::from_rgb(0x31, 0x2C, 0x38),
-                border: Color32::from_rgb(0x35, 0x2F, 0x3D),
-                border_strong: Color32::from_rgb(0x4A, 0x46, 0x4F),
-                text_primary: Color32::from_rgb(0xDC, 0xDA, 0xDF),
-                text_strong: Color32::from_rgb(0xF2, 0xF1, 0xF4),
-                text_muted: Color32::from_rgb(0x93, 0x8F, 0x9B),
+                bg_canvas: Color32::from_rgb(0x13, 0x11, 0x17),
+                bg_panel: Color32::from_rgb(0x1A, 0x17, 0x20),
+                bg_elevated: Color32::from_rgb(0x23, 0x1F, 0x2B),
+                bg_hover: Color32::from_rgb(0x2C, 0x27, 0x36),
+                border: Color32::from_rgb(0x2C, 0x27, 0x35),
+                border_strong: Color32::from_rgb(0x43, 0x3C, 0x50),
+                text_primary: Color32::from_rgb(0xD8, 0xD5, 0xE0),
+                text_strong: Color32::from_rgb(0xF4, 0xF3, 0xF7),
+                text_muted: Color32::from_rgb(0x8E, 0x89, 0x99),
                 accent: Color32::from_rgb(0x8E, 0x48, 0xFF),
                 accent_hover: Color32::from_rgb(0x9F, 0x63, 0xFF),
                 accent_subtle: Color32::from_rgba_premultiplied(0x24, 0x13, 0x40, 0x42),
                 ok: Color32::from_rgb(0x22, 0xC5, 0x5E),
                 warn: Color32::from_rgb(0xE0, 0xB9, 0x4D),
                 danger: Color32::from_rgb(0xF9, 0x43, 0x59),
-                radius_sm: 5,
-                radius_md: 6,
+                radius_sm: 4,
                 radius_lg: 8,
-                radius_xl: 12,
                 space_xs: 4.0,
                 space_sm: 8.0,
-                space_md: 12.0,
-                space_lg: 16.0,
-                space_xl: 24.0,
+                space_md: 16.0,
             },
             ThemeMode::Light => Self {
-                bg_canvas: Color32::from_rgb(0xF6, 0xF7, 0xFA),
+                bg_canvas: Color32::from_rgb(0xF4, 0xF4, 0xF7),
                 bg_panel: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                bg_elevated: Color32::from_rgb(0xEE, 0xF0, 0xF5),
-                bg_hover: Color32::from_rgb(0xE5, 0xE8, 0xF0),
-                border: Color32::from_rgb(0xCB, 0xD5, 0xE1),
-                border_strong: Color32::from_rgb(0x94, 0xA3, 0xB8),
-                text_primary: Color32::from_rgb(0x0F, 0x17, 0x2A),
-                text_strong: Color32::from_rgb(0x02, 0x06, 0x17),
-                text_muted: Color32::from_rgb(0x47, 0x55, 0x69),
-                accent: Color32::from_rgb(0x7C, 0x3A, 0xED),
-                accent_hover: Color32::from_rgb(0x6D, 0x28, 0xD9),
-                accent_subtle: Color32::from_rgba_premultiplied(0x18, 0x0B, 0x2E, 0x1F),
+                bg_elevated: Color32::from_rgb(0xEC, 0xEE, 0xF2),
+                bg_hover: Color32::from_rgb(0xE3, 0xE5, 0xEC),
+                border: Color32::from_rgb(0xD4, 0xD7, 0xE0),
+                border_strong: Color32::from_rgb(0xA6, 0xAC, 0xB9),
+                text_primary: Color32::from_rgb(0x27, 0x2B, 0x36),
+                text_strong: Color32::from_rgb(0x11, 0x13, 0x18),
+                text_muted: Color32::from_rgb(0x5F, 0x66, 0x76),
+                accent: Color32::from_rgb(0x6D, 0x3F, 0xD6),
+                accent_hover: Color32::from_rgb(0x5B, 0x2E, 0xC4),
+                accent_subtle: Color32::from_rgba_premultiplied(0x16, 0x0C, 0x2B, 0x1C),
                 ok: Color32::from_rgb(0x15, 0x80, 0x3D),
                 warn: Color32::from_rgb(0xB4, 0x53, 0x09),
                 danger: Color32::from_rgb(0xDC, 0x26, 0x26),
-                radius_sm: 5,
-                radius_md: 6,
+                radius_sm: 4,
                 radius_lg: 8,
-                radius_xl: 12,
                 space_xs: 4.0,
                 space_sm: 8.0,
-                space_md: 12.0,
-                space_lg: 16.0,
-                space_xl: 24.0,
+                space_md: 16.0,
             },
         }
     }
@@ -127,34 +115,34 @@ pub fn apply_theme(ctx: &Context, mode: ThemeMode) {
     visuals.selection.bg_fill = t.accent;
     visuals.selection.stroke = Stroke::new(1.0, t.text_strong);
 
-    let r_md = CornerRadius::same(t.radius_md);
+    let r_sm = CornerRadius::same(t.radius_sm);
     let r_lg = CornerRadius::same(t.radius_lg);
 
     visuals.widgets.noninteractive.bg_fill = t.bg_panel;
     visuals.widgets.noninteractive.weak_bg_fill = t.bg_panel;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, t.border);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, t.text_primary);
-    visuals.widgets.noninteractive.corner_radius = r_md;
+    visuals.widgets.noninteractive.corner_radius = r_sm;
 
     visuals.widgets.inactive.bg_fill = t.bg_elevated;
     visuals.widgets.inactive.weak_bg_fill = t.bg_elevated;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, t.border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, t.text_primary);
-    visuals.widgets.inactive.corner_radius = r_md;
+    visuals.widgets.inactive.corner_radius = r_sm;
 
     visuals.widgets.hovered.bg_fill = t.bg_hover;
     visuals.widgets.hovered.weak_bg_fill = t.bg_hover;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, t.border_strong);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, t.text_strong);
-    visuals.widgets.hovered.corner_radius = r_md;
+    visuals.widgets.hovered.corner_radius = r_sm;
 
     visuals.widgets.active.bg_fill = t.accent_subtle;
     visuals.widgets.active.weak_bg_fill = t.accent_subtle;
     visuals.widgets.active.bg_stroke = Stroke::new(1.0, t.accent);
     visuals.widgets.active.fg_stroke = Stroke::new(1.0, t.text_strong);
-    visuals.widgets.active.corner_radius = r_md;
+    visuals.widgets.active.corner_radius = r_sm;
 
-    visuals.window_corner_radius = CornerRadius::same(t.radius_xl);
+    visuals.window_corner_radius = r_lg;
     visuals.window_stroke = Stroke::new(1.0, t.border_strong);
     visuals.menu_corner_radius = r_lg;
 
@@ -163,25 +151,25 @@ pub fn apply_theme(ctx: &Context, mode: ThemeMode) {
         ..Default::default()
     };
     style.spacing.item_spacing = egui::vec2(t.space_sm, t.space_sm);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
-    style.spacing.window_margin = Margin::same(t.space_lg as i8);
-    style.spacing.interact_size = egui::vec2(40.0, 30.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.window_margin = Margin::same(t.space_md as i8);
+    style.spacing.interact_size = egui::vec2(38.0, 28.0);
 
     style
         .text_styles
         .insert(TextStyle::Small, egui::FontId::proportional(11.0));
     style
         .text_styles
-        .insert(TextStyle::Body, egui::FontId::proportional(13.0));
+        .insert(TextStyle::Body, egui::FontId::proportional(12.5));
     style
         .text_styles
-        .insert(TextStyle::Button, egui::FontId::proportional(13.0));
+        .insert(TextStyle::Button, egui::FontId::proportional(12.5));
     style
         .text_styles
-        .insert(TextStyle::Heading, egui::FontId::proportional(16.0));
+        .insert(TextStyle::Heading, egui::FontId::proportional(15.0));
     style
         .text_styles
-        .insert(TextStyle::Monospace, egui::FontId::monospace(12.0));
+        .insert(TextStyle::Monospace, egui::FontId::monospace(11.5));
 
     let egui_theme = match mode {
         ThemeMode::Dark => Theme::Dark,

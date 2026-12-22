@@ -6,7 +6,7 @@
 pub mod error;
 pub mod runtime;
 
-pub use error::InferenceError;
+pub use error::{InferenceError, format_tensor_shape};
 pub use runtime::{
     ManagedSession, ProviderPreference, RuntimeProbe, discover_runtime_library,
     ensure_ort_initialized, probe_runtime, runtime_library_filename,

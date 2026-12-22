@@ -2,7 +2,9 @@ use std::fs::{self, File};
 use std::path::Path;
 
 use loopforge_audio::{AudioBuffer, resample_mono};
-use loopforge_inference::{ManagedSession, ProviderPreference};
+use loopforge_inference::{
+    InferenceError, ManagedSession, ProviderPreference, format_tensor_shape,
+};
 use midly::num::{u4, u7, u15, u24, u28};
 use midly::{
     Format, Header, MetaMessage, MidiMessage, Smf, Timing, Track, TrackEvent, TrackEventKind,
@@ -144,7 +146,8 @@ fn confidence_to_velocity(p: f32) -> u8 {
 }
 
 /// Pluggable drum transcription trait.
-pub trait DrumTranscriber: Send {
+/// Implementations may hold single-thread-affine ONNX sessions and are intentionally not `Send`.
+pub trait DrumTranscriber {
     fn id(&self) -> &'static str;
     fn transcribe(&mut self, audio: &AudioBuffer) -> Result<Vec<DrumHit>, DspError>;
 }
@@ -177,46 +180,65 @@ impl AdtofDrumTranscriber {
     }
 }
 
+/// Minimum 44.1 kHz mono sample count required by ADTOF (~46.4 ms, one analysis window).
+pub const ADTOF_MIN_SAMPLES_44K: usize = 2_048;
+
+/// Resample, validate minimum length, sanitize non-finite samples, and clamp to `[-1, 1]`
+/// before passing audio into `ADTOF Frame_RNN`.
+pub fn prepare_adtof_waveform(audio: &AudioBuffer) -> Result<Vec<f32>, DspError> {
+    if audio.is_empty() {
+        return Err(DspError::EmptyAudio {
+            task: "drum transcription".to_string(),
+        });
+    }
+    let mono = audio.to_mono();
+    let mut mono_44k = resample_mono(&mono, audio.sample_rate, AdtofDrumTranscriber::SAMPLE_RATE)?;
+    if mono_44k.len() < ADTOF_MIN_SAMPLES_44K {
+        let actual_ms = mono_44k.len() as f32 * 1000.0 / AdtofDrumTranscriber::SAMPLE_RATE as f32;
+        let min_ms =
+            ADTOF_MIN_SAMPLES_44K as f32 * 1000.0 / AdtofDrumTranscriber::SAMPLE_RATE as f32;
+        return Err(DspError::AudioTooShort {
+            task: "drum transcription".to_string(),
+            actual_ms,
+            min_ms,
+        });
+    }
+    for s in &mut mono_44k {
+        *s = if s.is_finite() {
+            s.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+    Ok(mono_44k)
+}
+
 impl DrumTranscriber for AdtofDrumTranscriber {
     fn id(&self) -> &'static str {
         "adtof-drums"
     }
 
     fn transcribe(&mut self, audio: &AudioBuffer) -> Result<Vec<DrumHit>, DspError> {
-        if audio.is_empty() {
-            return Err(DspError::InvalidInput(
-                "cannot transcribe drums on an empty audio buffer".to_string(),
-            ));
-        }
-        let mono = audio.to_mono();
-        let mut mono_44k = resample_mono(&mono, audio.sample_rate, Self::SAMPLE_RATE)?;
-        for s in &mut mono_44k {
-            *s = if s.is_finite() {
-                s.clamp(-1.0, 1.0)
-            } else {
-                0.0
-            };
-        }
+        let mono_44k = prepare_adtof_waveform(audio)?;
 
         let input = Array2::from_shape_vec((1, mono_44k.len()), mono_44k)
             .map_err(|err| DspError::ProcessingFailed(err.to_string()))?;
         let tensor = ort::value::TensorRef::from_array_view(&input)
-            .map_err(|err| loopforge_inference::InferenceError::ExecutionFailed(err.to_string()))?;
+            .map_err(|err| InferenceError::execution_failed("ADTOF input tensor creation", err))?;
         let outputs = self
             .session
             .session_mut()
             .run(ort::inputs!["waveform" => tensor])
-            .map_err(|err| loopforge_inference::InferenceError::ExecutionFailed(err.to_string()))?;
+            .map_err(|err| InferenceError::execution_failed("ADTOF drum transcription", err))?;
         let (shape, values) = outputs["activations"]
             .try_extract_tensor::<f32>()
-            .map_err(|err| loopforge_inference::InferenceError::ExecutionFailed(err.to_string()))?;
+            .map_err(|err| InferenceError::execution_failed("ADTOF output extraction", err))?;
         if shape.len() != 3 || shape[0] != 1 || shape[2] != 5 {
-            return Err(DspError::Inference(
-                loopforge_inference::InferenceError::InvalidShape(format!(
-                    "expected ADTOF activations shape [1, frames, 5], got {:?}",
-                    shape.as_ref()
-                )),
-            ));
+            return Err(DspError::Inference(InferenceError::invalid_shape(
+                "ADTOF drum activations",
+                "1 × frames × 5",
+                format_tensor_shape(shape.as_ref()),
+            )));
         }
 
         let frames = shape[1] as usize;

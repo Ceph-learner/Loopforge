@@ -40,4 +40,33 @@ This file tracks internal engineering sessions, verification scope, and observed
   - Rewrote `README.md` in Simplified Chinese with English `README.en.md`, added `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/USER_GUIDE.md`, `docs/FAQ.md`, issue templates
   - Added `packaging/installer.iss` (Inno Setup 6) and `.github/workflows/release-windows.yml` bundling `Microsoft.ML.OnnxRuntime.DirectML 1.24.4` with relocated portable smoke test
 - **SteamOS Local Verification**: `fmt`, `clippy -D warnings`, `cargo test` (18/18 passed; 2 ORT tests skipped locally), `cargo deny check licenses` (`licenses ok`)
-- **CI & Release Status**: Pending push of `main` and authorized tag `v0.1.0`.
+- **CI & Release Status**: Released `v0.1.0` (`8372d05`), followed by `v0.1.1` (`68a9fea`, CLI stderr logging fix, CI run `50843988384` passed).
+
+## Session 03 — Round 2 Review Fixes (P0/P1/P2) & 6-Stem `htdemucs_6s` Separation
+- **Date**: 2026-12-22
+- **Branch**: `feat/round2-p0-p1-p2-6stem` (from `main` `68a9fea`; no tag/release authorized)
+- **Scope**:
+  - **P0-1**: Removed `Send` + `Sync` auto-traits from `ManagedSession` via `PhantomData<*const ()>` (zero `unsafe`), added runtime `owner_thread: ThreadId` `assert_eq!` in `session_mut()`, removed `: Send` supertrait from `KeyDetector` / `DrumTranscriber` / `StemSeparator`, and added compile-time `AmbiguousIfSend` / `AmbiguousIfSync` tests for `ManagedSession`, `DroneV2KeyDetector`, `AdtofDrumTranscriber`, `MdxNet2StemSeparator`, and `HtDemucs6sSeparator`. Fixed `missing_runtime_error` Windows filename (`loopforge-app.exe` -> `Loopforge.exe`).
+  - **P0-2**: Converted all 11 Lucide SVGs in `assets/icons/*.svg` from `stroke="currentColor"` (rasterized to black by `resvg`, turning dark-mode multiplicative tint black) to `stroke="#FFFFFF"`. Added framed `icon_button()` with `ButtonStyle` helpers and replaced all `.frame(false)` icon buttons (theme toggle, refresh processes, banner close).
+  - **P1-1..P1-7**: Added `format_tensor_shape` and structured actionable `InferenceError` variants (zero Rust `{:?}` tensor shape dumps); added `DspError::EmptyAudio` / `AudioTooShort`; extracted `prepare_adtof_waveform` with `ADTOF_MIN_SAMPLES_44K = 2_048`; unified empty/short error handling across drums, bass, key detection, and separation (valid silence still succeeds with 0 bass notes); implemented non-destructive `.part` SHA-256 verification when `HEAD` omits `Content-Length` (0 redundant `GET` requests); added muted disabled button styles (`primary_button_style` / `secondary_button_style` / `disabled_button_style`); wrapped BPM `DragValue` inside `numeric_input_frame()` with tooltip; added `loopforge-app/src/error_display.rs` (`LocalizedError` + `sanitize_technical_detail`); fixed `WorkerEvent::ModelUpdated` so the green verified banner only triggers on `ModelStatus::Ready`.
+  - **P2 Visual Polish & Preferences**: Converged `DesignTokens` to 2 radii (`radius_sm=4`, `radius_lg=8`) and 3 spacing steps (`4/8/16`) with ultra-dark palette and single accent; added `emphasized_card_frame()` strictly on the stem separation card; added dashed inset rect and 24-bar silhouette to empty `waveform_view`; moved brand mark and version tag inline into top bar and status bar layout flow (no `egui::Area`); documented intentional `toggle_lang_tip` target-language naming and `s`/`Hz`/`ch` unit abbreviations; added atomic `UserPreferences` persistence (`preferences.json`).
+  - **6-Stem Separation (`htdemucs_6s_fp16weights.onnx`)**: Generalized `StemKind`, `SeparationModelKind`, `SeparatedStems` (+ `mix_selected`), and `StemSeparator` (`stem_kinds`, `separate_with_progress`). Implemented `chunked_overlap_add_multi`, `pack_htdemucs_chunk`, `unpack_htdemucs_output`, and `HtDemucs6sSeparator` (exact order `[drums, bass, other, vocals, guitar, piano]`). Registered `ModelId::HtDemucs6s` (`136,428,532` B, SHA-256 `7ce55792e2231c93fbf92de95f5fd5b3a5e6c89f7db690dfd693e8f1dce56869`, conservatively flagged non-commercial in `THIRD_PARTY_NOTICES.md` with both MIT export and Meta research-weights caveat). Wired mutually exclusive heavy-session caching + 120 s idle release in `worker.rs`, `--model` flag in `loopforge-cli`, dynamic stem checkboxes, chunk progress bar, and combined mix WAV export in UI/app.
+  - **Note on `headless_ui.rs`**: Confirmed `crates/loopforge-ui/tests/headless_ui.rs` DOES exist on `main` and runs in CI (prior review note claiming removal was stale).
+  - **Explicitly Deferred**: Section 7 (bass live-mixer `+12 dB` solo monitor boost) remains shelved until a live multi-stem mixer is approved. Windows 11 on-device verification was deferred by user for this round.
+- **Self-Audit Findings Caught & Fixed**:
+  - Caught accidental replacement of `card_frame` with `emphasized_card_frame` on 5 non-stem cards in `views.rs` via `unused_imports` compiler warning and restored `card_frame` on all 5.
+  - Replaced remaining `got {shape:?}` in `mdx_istft_chunk` with `×`-formatted dimensions.
+  - Switched initial separation progress state from `(0, 1)` to `(0, 0)` showing `...` until chunk 1 completes.
+  - Surfaced worker queue-busy errors on `DownloadModel` and `ImportModelFile` instead of discarding `Result`.
+- **SteamOS Local Verification** (`zig-cc` / `zig-ar`, `-j 1`, glibc `2.41`):
+  - `cargo fmt --all -- --check`: passed
+  - `cargo clippy -j 1 --workspace --all-targets -- -D warnings`: passed (0 warnings)
+  - `cargo test -j 1 --workspace`: 33/33 tests passed (`loopforge-app` 3/3, `loopforge-audio` 4/4, `loopforge-dsp` 14/14, `loopforge-inference` 3/3, `loopforge-models` 6/6, `loopforge-ui` 3/3)
+  - `cargo deny check licenses`: `licenses ok`
+  - **Live ONNX Runtime `1.32.0` CPU EP verification (scratch dir)**:
+    - `htdemucs_6s_fp16weights.onnx` downloaded and verified: `136428532` B, SHA-256 `7ce55792e2231c93fbf92de95f5fd5b3a5e6c89f7db690dfd693e8f1dce56869`
+    - `real_htdemucs_6s_end_to_end_when_model_present`: **passed** (~92 s debug CPU EP with 2 intra threads, all 6 stems finite with exact frame counts)
+    - `real_drone_v2_end_to_end_key_detection_on_harmonic_progression`: **passed** (`24.2 ms`, `C Minor`)
+    - `real_ort_loads_and_runs_drone_v2_when_runtime_available`: **passed** (including `owner_thread()` assertion)
+- **Pending Manual Verification (Windows 11 + RTX 5060 Ti 8 GB VRAM / 16 GB RAM)**:
+  - Real Windows WASAPI capture, DirectML GPU execution speed for `htdemucs_6s` & `UVR-MDX-NET-Inst_HQ_3`, interactive dark/light visual check, and clean exit per [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md).

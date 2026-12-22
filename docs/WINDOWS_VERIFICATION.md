@@ -37,19 +37,39 @@ Also test importing a modified copy of `drone-v2.onnx` and confirm it fails clea
 
 ## 5. Audio Decode / Resample / WAV Export & Key Detection
 ```powershell
-cargo run -p loopforge-app -- --export-wav "C:\path\to\song.mp3" ".\out_44k.wav" --rate 44100
-cargo run -p loopforge-app -- --detect-key "C:\path\to\song.mp3"
-cargo run -p loopforge-app -- --transcribe-bass "C:\path\to\bass.wav" ".\bass.mid" --bpm 120
+loopforge-cli --export-wav "C:\path\to\song.mp3" ".\out_44k.wav" --rate 44100
+loopforge-cli --detect-key "C:\path\to\song.mp3"
+loopforge-cli --transcribe-bass "C:\path\to\bass.wav" ".\bass.mid" --bpm 120
 ```
-Confirm WMA input (if tested) returns a clear unsupported-format explanation rather than a raw error code.
+Confirm:
+- WMA input (if tested) returns a clear unsupported-format explanation rather than a raw error code.
+- Edge cases: empty WAV, ultra-short clip (< 46 ms, e.g. 5–20 ms), and 1-second silence:
+  - Empty / ultra-short clips produce clear localized errors for drums/bass/key/separation instead of panicking or silently returning empty results.
+  - Valid 1-second silence completes cleanly with 0 bass notes.
 
-## 6. Desktop GUI & Live Loopback Check
+## 6. 2-Stem & 6-Stem Separation Verification
+```powershell
+loopforge-cli --import-model mdx-net-2stem "C:\path\to\UVR-MDX-NET-Inst_HQ_3.onnx"
+loopforge-cli --separate-stems "C:\path\to\song.mp3" ".\out_2stem" --model mdx-net-2stem
+
+loopforge-cli --import-model htdemucs-6s "C:\path\to\htdemucs_6s_fp16weights.onnx"
+loopforge-cli --separate-stems "C:\path\to\song.mp3" ".\out_6stem" --model htdemucs-6s
+```
+Verify:
+- `htdemucs_6s_fp16weights.onnx` passes SHA-256 `7ce55792e2231c93fbf92de95f5fd5b3a5e6c89f7db690dfd693e8f1dce56869`.
+- Output directory receives 6 WAV files (`drums`, `bass`, `other`, `vocals`, `guitar`, `piano`) with matching duration and audible guitar isolation.
+- Observe peak RAM usage (~1.1 GB + ORT overhead) and note DirectML vs CPU execution provider speed.
+
+## 7. Desktop GUI & Live Loopback Check
 ```powershell
 cargo run --release -p loopforge-app
 ```
 Verify manually:
-1. Dark/Light theme toggle renders cleanly with Lucide icons and legible contrast.
-2. Offline Mode toggle blocks downloads while local file import still succeeds.
-3. System Default Loopback and Process Loopback (e.g., browser or music player PID) record cleanly, show live peak level movement, stop without crashing, and export valid WAV audio.
-4. Closing the window while idle or right after stopping capture exits cleanly with zero hanging processes.
-5. Note DirectML vs CPU execution provider status and latency on `drone-v2` key detection.
+1. **Dark / Light theme toggle & icon contrast**: Sun/Moon, Refresh, and Banner Close icons are framed, sharp, and clearly legible in dark mode (not black-on-dark).
+2. **Disabled button contrast & BPM container**: Disabled buttons are visibly muted compared to enabled buttons; the BPM `DragValue` sits inside a clear bordered container with hover tooltip.
+3. **Visual hierarchy & layout flow**: Only the Stem Separation card has the accent border; empty waveform shows dashed inset border and muted bar silhouette; brand mark + version sit inline in the status bar (not floating).
+4. **Preferences persistence**: Toggle theme, language, offline mode, key model, separation model, and BPM; restart and verify settings persist.
+5. **6-stem GUI workflow**: Switch to `htdemucs-6s` (verifying old results clear with a notice banner), run separation, verify chunk progress bar updates, uncheck **Guitar**, and test both **Export Selected WAV** and **Export Combined Mix WAV**.
+6. Offline Mode toggle blocks downloads while local file import still succeeds.
+7. System Default Loopback and Process Loopback (e.g., browser or music player PID) record cleanly, show live peak level movement, stop without crashing, and export valid WAV audio.
+8. Closing the window while idle or right after stopping capture exits cleanly with zero hanging processes.

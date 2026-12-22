@@ -22,7 +22,7 @@
 
 Loopforge is built with pure Rust, native `egui`, and dynamically loaded ONNX Runtime (`ort`) — no embedded Python, PyTorch, TensorFlow, or WebView runtimes. It focuses on a single, reliable practice pipeline:
 
-**Live Loopback / Local Import → AI 2-Stem Separation (Vocals / Instrumental) → WAV Export → Drums & Bass MIDI → Key / Tonic Detection**
+**Live Loopback / Local Import → AI 2-Stem or 6-Stem Separation (Guitar / Piano) → Individual or Combined Backing WAV Export → Drums & Bass MIDI → Key / Tonic Detection**
 
 ---
 
@@ -33,7 +33,7 @@ Loopforge is built with pure Rust, native `egui`, and dynamically loaded ONNX Ru
    - Official Microsoft **`onnxruntime.dll` (DirectML 1.24.4)** is bundled for DirectX 12 GPU acceleration with automatic CPU fallback.
    - **`drone-v2.onnx` (0.44 MB, MIT)** is bundled inside the binary for instant offline key detection.
    - Bass MIDI transcription runs pure-Rust **pYIN + Viterbi** with zero external models.
-3. **Optional Models (2-Stem Separation & Drum Transcription)**: open **Models** in the top bar to download with HTTP `Range` resume or manually import a local copy verified strictly by **SHA-256** regardless of source.
+3. **Optional Models (2-Stem / 6-Stem Separation & Drum Transcription)**: open **Models** in the top bar to download with HTTP `Range` resume or manually import a local copy verified strictly by **SHA-256** regardless of source.
 
 Models live in a fixed per-user directory independent of CWD or drive letter:
 - Windows: `%LOCALAPPDATA%\Loopforge\models\`
@@ -51,13 +51,14 @@ Models live in a fixed per-user directory independent of CWD or drive letter:
   <img src="docs/images/preview_light.png" alt="Loopforge light theme preview (synthetic mockup)" width="880" />
 </p>
 
-<p align="center"><sub>Vector-rendered synthetic interface previews reflecting the design system and layout; live Windows 11 rendering remains subject to on-device confirmation.</sub></p>
+> [!NOTE]
+> These are **synthetic vector-rendered interface previews** reflecting the design system and layout; live Windows 11 rendering remains subject to on-device confirmation.
 
 ---
 
 ## Feature Scope & Codec Boundaries
 
-- **Included**: Local file import, Windows default & per-process WASAPI loopback capture (`wasapi`), 2-stem MDX-Net separation (`UVR-MDX-NET-Inst_HQ_3.onnx`, ~5.92 s overlap-add chunks), WAV export (`hound`), 5-class ADTOF drum MIDI transcription, pure-Rust pYIN + Viterbi bass MIDI transcription, pluggable `KeyDetector` (`drone-v2` default + `SheetSage2-Refined` placeholder slot), Dark/Light themes, and live **Chinese / English** switching.
+- **Included**: Local file import, Windows default & per-process WASAPI loopback capture (`wasapi`), 2-stem MDX-Net separation (`UVR-MDX-NET-Inst_HQ_3.onnx`, ~5.92 s overlap-add chunks), optional 6-stem `htdemucs_6s` separation (`htdemucs_6s_fp16weights.onnx`: Drums / Bass / Other / Vocals / Guitar / Piano, ~7.8 s segments, individual stem or combined backing-mix WAV export), WAV export (`hound`), 5-class ADTOF drum MIDI transcription, pure-Rust pYIN + Viterbi bass MIDI transcription, pluggable `KeyDetector` (`drone-v2` default + `SheetSage2-Refined` placeholder slot), Dark/Light themes, and live **Chinese / English** switching.
 - **Explicitly Out of Scope**: Guitar/chord recognition, compressed audio encoding (MP3/AAC/OGG/FLAC), A/V muxing, and cloud APIs/accounts.
 - **Audio Codec Boundaries**: `symphonia 0.6` decodes WAV/MP3/FLAC/OGG-Vorbis/AAC/M4A/ALAC/AIFF/MKV audio, does **not** decode WMA, and `hound` exports **WAV only**.
 
@@ -81,6 +82,7 @@ Models live in a fixed per-user directory independent of CWD or drive letter:
 | :--- | :--- | ---: | :--- | :--- |
 | `drone-v2.onnx` | Default key/tonic detection | 0.44 MB | MIT | Allowed |
 | `UVR-MDX-NET-Inst_HQ_3.onnx` | 2-stem separation | 63.7 MB | MIT | Allowed |
+| `htdemucs_6s_fp16weights.onnx` | 6-stem separation (guitar & piano) | 130.1 MB | **MIT (export) / Meta Research (weights caveat)** | **Flagged Non-Commercial** |
 | `adtof_frame_rnn.onnx` | 5-class drum MIDI | 2.07 MB | **CC BY-NC-SA 4.0** | **Prohibited** |
 | `SheetSage2-Refined` (optional slot) | Future J-Pop/anime key upgrade | ~2.77 GB | **CC BY-NC 4.0** | **Prohibited** |
 

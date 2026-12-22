@@ -4,11 +4,14 @@ use std::path::PathBuf;
 
 use loopforge_audio::AudioBuffer;
 use loopforge_dsp::{
-    AdtofPeakConfig, BassTranscriber, DRONE_BINS_PER_OCT, DRONE_FMIN_HZ, DRONE_N_CORE,
-    DRONE_N_TOTAL, DRONE_SR, DroneCqtExtractor, DroneV2KeyDetector, DrumClass, DspError,
-    KeyDetector, MdxConfig, Mode, MusicalKey, SheetSage2UpgradeDescriptor, Tonic,
-    chunked_overlap_add, derive_residual_stems, istft_stereo, mdx_istft_chunk, mdx_stft_chunk,
-    pick_drum_peaks, stft_stereo, write_bass_midi, write_drums_midi,
+    ADTOF_MIN_SAMPLES_44K, AdtofDrumTranscriber, AdtofPeakConfig, BassTranscriber,
+    DRONE_BINS_PER_OCT, DRONE_FMIN_HZ, DRONE_N_CORE, DRONE_N_TOTAL, DRONE_SR, DroneCqtExtractor,
+    DroneV2KeyDetector, DrumClass, DspError, HTDEMUCS_6S_SAMPLE_RATE, HTDEMUCS_6S_SEGMENT_SAMPLES,
+    HTDEMUCS_6S_STEMS, HtDemucs6sSeparator, KeyDetector, MdxConfig, MdxNet2StemSeparator, Mode,
+    MusicalKey, SeparatedStems, SheetSage2UpgradeDescriptor, StemKind, StemSeparator, Tonic,
+    chunked_overlap_add, chunked_overlap_add_multi, derive_residual_stems, istft_stereo,
+    mdx_istft_chunk, mdx_stft_chunk, pack_htdemucs_chunk, pick_drum_peaks, prepare_adtof_waveform,
+    stft_stereo, unpack_htdemucs_output, write_bass_midi, write_drums_midi,
 };
 use loopforge_inference::{ProviderPreference, ensure_ort_initialized};
 use midly::{MidiMessage, Smf, TrackEventKind};
@@ -295,11 +298,310 @@ fn mdx_centered_stft_istft_roundtrip_and_residual_sum_to_mix() {
     let max_sum_err = mix
         .samples
         .iter()
-        .zip(stems.vocals.samples.iter().zip(&stems.instrumental.samples))
+        .zip(
+            stems
+                .vocals()
+                .unwrap()
+                .samples
+                .iter()
+                .zip(&stems.instrumental().unwrap().samples),
+        )
         .map(|(m, (v, i))| (m - (v + i)).abs())
         .fold(0.0_f32, f32::max);
     assert!(
         max_sum_err < 1e-6,
         "vocals + instrumental != mix: {max_sum_err}"
     );
+}
+
+#[test]
+fn onnx_holders_are_neither_send_nor_sync() {
+    trait AmbiguousIfSend<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+
+    trait AmbiguousIfSync<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+    impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
+
+    <DroneV2KeyDetector as AmbiguousIfSend<_>>::check();
+    <DroneV2KeyDetector as AmbiguousIfSync<_>>::check();
+    <AdtofDrumTranscriber as AmbiguousIfSend<_>>::check();
+    <AdtofDrumTranscriber as AmbiguousIfSync<_>>::check();
+    <MdxNet2StemSeparator as AmbiguousIfSend<_>>::check();
+    <MdxNet2StemSeparator as AmbiguousIfSync<_>>::check();
+    <HtDemucs6sSeparator as AmbiguousIfSend<_>>::check();
+    <HtDemucs6sSeparator as AmbiguousIfSync<_>>::check();
+}
+
+#[test]
+fn bass_transcriber_rejects_empty_and_too_short_but_accepts_silence() {
+    let transcriber = BassTranscriber::default();
+    let empty = AudioBuffer::new(Vec::new(), 22_050, 1);
+    let short = AudioBuffer::new(vec![0.1_f32; 50], 22_050, 1);
+    let silence = AudioBuffer::silence(22_050, 22_050, 1);
+
+    assert!(
+        transcriber.transcribe(&empty).is_err(),
+        "empty audio must return an error instead of silently succeeding"
+    );
+    assert!(matches!(
+        transcriber.transcribe(&empty),
+        Err(DspError::EmptyAudio { .. })
+    ));
+    assert!(matches!(
+        transcriber.transcribe(&short),
+        Err(DspError::AudioTooShort { .. })
+    ));
+    assert!(transcriber.transcribe(&silence).unwrap().is_empty());
+}
+
+#[test]
+fn adtof_waveform_prep_rejects_empty_and_ultra_short_audio() {
+    let empty = AudioBuffer::new(Vec::new(), 44_100, 1);
+    assert!(matches!(
+        prepare_adtof_waveform(&empty),
+        Err(DspError::EmptyAudio { .. })
+    ));
+
+    let ultra_short_192k = AudioBuffer::new(vec![0.5_f32], 192_000, 1);
+    assert!(matches!(
+        prepare_adtof_waveform(&ultra_short_192k),
+        Err(DspError::AudioTooShort { .. })
+    ));
+
+    let ultra_short_44k = AudioBuffer::new(vec![0.25_f32; 50], 44_100, 1);
+    assert!(matches!(
+        prepare_adtof_waveform(&ultra_short_44k),
+        Err(DspError::AudioTooShort { .. })
+    ));
+
+    let mut valid = vec![0.25_f32; ADTOF_MIN_SAMPLES_44K];
+    valid[0] = f32::NAN;
+    valid[1] = 2.5;
+    let out = prepare_adtof_waveform(&AudioBuffer::new(valid, 44_100, 1)).unwrap();
+    assert_eq!(out.len(), ADTOF_MIN_SAMPLES_44K);
+    assert_eq!(out[0], 0.0);
+    assert_eq!(out[1], 1.0);
+}
+
+#[test]
+fn chunked_overlap_add_multi_reconstructs_six_stems_accurately_and_reports_progress() {
+    let sr = 4_000_u32;
+    let chunk_frames = 1_000_usize;
+    let total_frames = 2_600_usize; // > 2 chunks
+    let mut samples = Vec::with_capacity(total_frames * 2);
+    for i in 0..total_frames {
+        let l = (TAU * 220.0 * i as f32 / sr as f32).sin() * 0.4;
+        let r = (TAU * 330.0 * i as f32 / sr as f32).sin() * 0.3;
+        samples.push(l);
+        samples.push(r);
+    }
+    let mix = AudioBuffer::new(samples, sr, 2);
+
+    let gains = [0.1_f32, 0.2, 0.3, 0.4, 0.5, 0.6];
+    let mut progress = Vec::new();
+    let stems = chunked_overlap_add_multi(
+        &mix,
+        chunk_frames,
+        0.25,
+        6,
+        |chunk| {
+            Ok(gains
+                .iter()
+                .map(|g| {
+                    AudioBuffer::new(
+                        chunk.samples.iter().map(|s| s * g).collect(),
+                        chunk.sample_rate,
+                        2,
+                    )
+                })
+                .collect())
+        },
+        &mut |done, total| progress.push((done, total)),
+    )
+    .unwrap();
+
+    assert_eq!(stems.len(), 6);
+    assert!(!progress.is_empty());
+    assert_eq!(progress.last().unwrap().0, progress.last().unwrap().1);
+    for (idx, (stem, &gain)) in stems.iter().zip(&gains).enumerate() {
+        assert_eq!(stem.frame_count(), total_frames);
+        let max_err = mix
+            .samples
+            .iter()
+            .zip(&stem.samples)
+            .map(|(m, s)| (m * gain - s).abs())
+            .fold(0.0_f32, f32::max);
+        assert!(
+            max_err < 1e-5,
+            "stem {idx} overlap-add err too high: {max_err}"
+        );
+    }
+
+    // Short clip (< chunk_frames) pads and trims cleanly with uniform weight 1.0.
+    let short_mix = AudioBuffer::new(vec![0.25_f32; 400 * 2], sr, 2);
+    let mut short_prog = Vec::new();
+    let short_stems = chunked_overlap_add_multi(
+        &short_mix,
+        chunk_frames,
+        0.25,
+        6,
+        |chunk| {
+            assert_eq!(chunk.frame_count(), chunk_frames);
+            Ok(gains
+                .iter()
+                .map(|g| {
+                    AudioBuffer::new(
+                        chunk.samples.iter().map(|s| s * g).collect(),
+                        chunk.sample_rate,
+                        2,
+                    )
+                })
+                .collect())
+        },
+        &mut |done, total| short_prog.push((done, total)),
+    )
+    .unwrap();
+    assert_eq!(short_prog, vec![(1, 1)]);
+    assert_eq!(short_stems[0].frame_count(), 400);
+    assert!((short_stems[4].samples[0] - 0.125).abs() < 1e-6);
+}
+
+#[test]
+fn htdemucs_pack_unpack_preserves_exact_stem_order_and_rejects_bad_shape() {
+    let mut samples = vec![0.0_f32; HTDEMUCS_6S_SEGMENT_SAMPLES * 2];
+    samples[0] = f32::NAN;
+    samples[1] = 2.0;
+    samples[2] = -0.5;
+    samples[3] = 0.25;
+    let buf = AudioBuffer::new(samples, HTDEMUCS_6S_SAMPLE_RATE, 2);
+    let packed = pack_htdemucs_chunk(&buf).unwrap();
+    assert_eq!(packed.shape(), &[1, 2, HTDEMUCS_6S_SEGMENT_SAMPLES]);
+    assert_eq!(packed[[0, 0, 0]], 0.0);
+    assert_eq!(packed[[0, 1, 0]], 1.0);
+    assert_eq!(packed[[0, 0, 1]], -0.5);
+    assert_eq!(packed[[0, 1, 1]], 0.25);
+
+    // Fill `[1, 6, 2, 343980]` so stem index `s` has L = s + 0.1, R = s + 0.2.
+    let stride = 2 * HTDEMUCS_6S_SEGMENT_SAMPLES;
+    let mut raw = vec![0.0_f32; 6 * stride];
+    for s in 0..6 {
+        let base_l = s * stride;
+        let base_r = base_l + HTDEMUCS_6S_SEGMENT_SAMPLES;
+        raw[base_l] = s as f32 + 0.1;
+        raw[base_r] = s as f32 + 0.2;
+    }
+    let unpacked = unpack_htdemucs_output(
+        &[1, 6, 2, HTDEMUCS_6S_SEGMENT_SAMPLES as i64],
+        &raw,
+        HTDEMUCS_6S_SAMPLE_RATE,
+    )
+    .unwrap();
+    assert_eq!(unpacked.len(), 6);
+    assert_eq!(HTDEMUCS_6S_STEMS[3], StemKind::Vocals);
+    assert_eq!(HTDEMUCS_6S_STEMS[4], StemKind::Guitar);
+    assert_eq!(HTDEMUCS_6S_STEMS[5], StemKind::Piano);
+    for (s, stem) in unpacked.iter().enumerate() {
+        assert!((stem.samples[0] - (s as f32 + 0.1)).abs() < 1e-6);
+        assert!((stem.samples[1] - (s as f32 + 0.2)).abs() < 1e-6);
+    }
+
+    let bad = unpack_htdemucs_output(&[1, 4, 2, 100], &vec![0.0; 800], HTDEMUCS_6S_SAMPLE_RATE);
+    assert!(matches!(
+        bad,
+        Err(DspError::Inference(
+            loopforge_inference::InferenceError::InvalidShape { .. }
+        ))
+    ));
+}
+
+#[test]
+fn separated_stems_mix_selected_excludes_unchecked_guitar_stem() {
+    let mk = |v: f32| AudioBuffer::new(vec![v; 8], 44_100, 2);
+    let stems = SeparatedStems::new(vec![
+        (StemKind::Drums, mk(0.1)),
+        (StemKind::Bass, mk(0.15)),
+        (StemKind::Other, mk(0.05)),
+        (StemKind::Vocals, mk(0.2)),
+        (StemKind::Guitar, mk(0.4)),
+        (StemKind::Piano, mk(0.1)),
+    ]);
+
+    let without_guitar = stems
+        .mix_selected(&[
+            StemKind::Drums,
+            StemKind::Bass,
+            StemKind::Other,
+            StemKind::Vocals,
+            StemKind::Piano,
+        ])
+        .unwrap();
+    assert!((without_guitar.samples[0] - 0.6).abs() < 1e-6);
+    assert!(stems.mix_selected(&[]).is_err());
+}
+
+#[test]
+fn real_htdemucs_6s_end_to_end_when_model_present() {
+    let require = std::env::var("LOOPFORGE_REQUIRE_HTDEMUCS_TEST").as_deref() == Ok("1");
+    let has_ort =
+        std::env::var("ORT_DYLIB_PATH").is_ok() || std::env::var("LOOPFORGE_ORT_DYLIB").is_ok();
+    let Ok(model_path) = std::env::var("LOOPFORGE_HTDEMUCS_MODEL_PATH") else {
+        assert!(
+            !require,
+            "LOOPFORGE_REQUIRE_HTDEMUCS_TEST=1 but LOOPFORGE_HTDEMUCS_MODEL_PATH is unset"
+        );
+        eprintln!("SKIPPING real_htdemucs_6s_end_to_end_when_model_present: model path not set");
+        return;
+    };
+    if !has_ort {
+        assert!(
+            !require,
+            "LOOPFORGE_REQUIRE_HTDEMUCS_TEST=1 but ORT_DYLIB_PATH is unset"
+        );
+        eprintln!(
+            "SKIPPING real_htdemucs_6s_end_to_end_when_model_present: ORT_DYLIB_PATH not set"
+        );
+        return;
+    }
+
+    ensure_ort_initialized(None, None).expect("failed to init ORT");
+    let mut sep = HtDemucs6sSeparator::load(
+        std::path::Path::new(&model_path),
+        ProviderPreference::CpuOnly,
+        2,
+    )
+    .expect("failed to load htdemucs_6s");
+
+    let sr = HTDEMUCS_6S_SAMPLE_RATE;
+    let frames = sr as usize * 2;
+    let mut samples = Vec::with_capacity(frames * 2);
+    for i in 0..frames {
+        let t = i as f32 / sr as f32;
+        samples.push((TAU * 220.0 * t).sin() * 0.3);
+        samples.push((TAU * 330.0 * t).sin() * 0.3);
+    }
+    let mix = AudioBuffer::new(samples, sr, 2);
+    let mut progress = Vec::new();
+    let stems = sep
+        .separate_with_progress(&mix, &mut |done, total| progress.push((done, total)))
+        .expect("htdemucs_6s separation failed");
+
+    assert_eq!(stems.kinds(), HTDEMUCS_6S_STEMS.to_vec());
+    assert_eq!(progress, vec![(1, 1)]);
+    for (kind, buf) in stems.iter() {
+        assert_eq!(
+            buf.frame_count(),
+            frames,
+            "frame count mismatch for {kind:?}"
+        );
+        assert!(
+            buf.samples.iter().all(|v| v.is_finite()),
+            "non-finite output in stem {kind:?}"
+        );
+    }
 }

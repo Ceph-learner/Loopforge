@@ -426,10 +426,26 @@ pub struct BassTranscriber {
 impl BassTranscriber {
     pub fn transcribe(&self, audio: &AudioBuffer) -> Result<Vec<BassNote>, DspError> {
         if audio.is_empty() {
-            return Ok(Vec::new());
+            return Err(DspError::EmptyAudio {
+                task: "bass transcription".to_string(),
+            });
         }
         let mono = audio.to_mono();
-        let mono_22k = resample_mono(&mono, audio.sample_rate, self.pyin.sample_rate)?;
+        let mut mono_22k = resample_mono(&mono, audio.sample_rate, self.pyin.sample_rate)?;
+        if mono_22k.len() < self.pyin.frame_len {
+            let actual_ms = mono_22k.len() as f32 * 1000.0 / self.pyin.sample_rate as f32;
+            let min_ms = self.pyin.frame_len as f32 * 1000.0 / self.pyin.sample_rate as f32;
+            return Err(DspError::AudioTooShort {
+                task: "bass transcription".to_string(),
+                actual_ms,
+                min_ms,
+            });
+        }
+        for s in &mut mono_22k {
+            if !s.is_finite() {
+                *s = 0.0;
+            }
+        }
         let frames = track_bass_f0(&mono_22k, &self.pyin);
         Ok(segment_bass_notes(
             &mono_22k,

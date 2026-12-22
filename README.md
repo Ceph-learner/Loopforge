@@ -22,7 +22,7 @@
 
 Loopforge 使用纯 Rust + 原生 `egui` + ONNX Runtime（动态加载）构建，无需 Python、PyTorch、TensorFlow 或 WebView 环境，聚焦一条清晰、可控的核心链路：
 
-**实时环回 / 本地导入 → AI 2 轨分轨（人声 / 伴奏）→ 选轨导出 WAV → 鼓组与贝斯转 MIDI → 调性 / 主音检测**
+**实时环回 / 本地导入 → AI 2 轨或 6 轨分轨（含独立吉他 / 钢琴）→ 单轨或合并伴奏导出 WAV → 鼓组与贝斯转 MIDI → 调性 / 主音检测**
 
 适合导出伴奏后边播边弹乐器录屏，也适合配合听调练耳识别主音、关系调与 Camelot 编号。
 
@@ -35,7 +35,7 @@ Loopforge 使用纯 Rust + 原生 `egui` + ONNX Runtime（动态加载）构建�
    - 发行包已随附微软官方 **`onnxruntime.dll`（DirectML 1.24.4，支持核显/独显加速并自动回退 CPU）**。
    - 调性检测模型 **`drone-v2.onnx`（0.44 MB，MIT）已内置**，无需联网即可直接使用。
    - 贝斯转 MIDI 为纯 Rust **pYIN + Viterbi** 实现，零额外下载。
-3. **可选模型（2 轨分轨与鼓组转写）**：点击右上角 **「模型管理」**。
+3. **可选模型（2 轨 / 6 轨分轨与鼓组转写）**：点击右上角 **「模型管理」**。
    - 在线环境点击 **「下载」**（支持 HTTP `Range` 断点续传与 SHA-256 校验）；
    - 离线或有网盘备份时，点击 **「手动导入本地文件...」**，只要 **SHA-256 校验值一致**即可启用，不限制文件来源。
 
@@ -55,7 +55,8 @@ Loopforge 使用纯 Rust + 原生 `egui` + ONNX Runtime（动态加载）构建�
   <img src="docs/images/preview_light.png" alt="Loopforge 浅色主题界面预览（示意图）" width="880" />
 </p>
 
-<p align="center"><sub>以上为按当前设计系统与布局绘制的合成数据界面预览图；Windows 11 实机渲染效果待本地真机确认。</sub></p>
+> [!NOTE]
+> 以上为按当前设计系统与布局绘制的**合成数据界面预览图**；Windows 11 实机渲染效果待本地真机确认。
 
 ---
 
@@ -66,7 +67,7 @@ Loopforge 使用纯 Rust + 原生 `egui` + ONNX Runtime（动态加载）构建�
 | 模块 | 实现说明 |
 | :--- | :--- |
 | **音频捕获与导入** | 本地音频导入；Windows 系统默认输出环回与**指定进程环回**（`wasapi`，支持仅抓指定播放器声音，目标基线 Windows 11 / Win10 Build 20348+） |
-| **AI 2 轨分轨** | 集成 `UVR-MDX-NET-Inst_HQ_3.onnx`（居中 Hann STFT/ISTFT，约 5.92 秒分块重叠相加，保守适配 8 GB 显存 / 16 GB 内存），输出人声 / 伴奏并支持选轨导出 WAV |
+| **AI 2 轨 / 6 轨分轨** | 默认 `UVR-MDX-NET-Inst_HQ_3.onnx`（2 轨快速，约 5.92 秒分块重叠相加）；可选 `htdemucs_6s_fp16weights.onnx`（6 轨：鼓组 / 贝斯 / 其他 / 人声 / 吉他 / 钢琴，约 7.8 秒分段，支持单轨导出或取消勾选吉他后合并导出一条无吉他伴奏 WAV） |
 | **鼓组转 MIDI** | 集成 `ADTOF Frame_RNN`（5 分类：底鼓 / 军鼓 / 通鼓 / 踩镲 / 吊镲，校准峰值拾取），导出 GM 第 10 通道（0-indexed 9）SMF Type-0 MIDI |
 | **贝斯转 MIDI** | 纯 Rust **pYIN + Viterbi** 基频追踪 + 谱通量 onset / 置信度梯度切分（零 `madmom` 依赖），导出 GM Electric Bass（#33）MIDI |
 | **调性 / 主音检测** | 内置 `drone-v2.onnx`（208→192 bin CQT），显示主调、Camelot 编号、关系大小调与 Top-3 候选；底层通过 `KeyDetector` 抽象预留可选大模型升级槽位（如 `SheetSage2-Refined`） |
@@ -100,7 +101,7 @@ Loopforge 使用纯 Rust 组合 **`symphonia`（解码）+ `rubato`（重采样�
 | :--- | :--- | :--- |
 | 启动软件 | **无** | 始终离线 |
 | 使用内置 `drone-v2.onnx` 检测调性 | **无**（从程序内释放并校验 SHA-256） | 始终本地 |
-| 音频导入、环回捕获、2 轨分轨、鼓/贝斯转 MIDI | **无**（纯本地推理） | 始终本地 |
+| 音频导入、环回捕获、2 轨/6 轨分轨、鼓/贝斯转 MIDI | **无**（纯本地推理） | 始终本地 |
 | 在「模型管理」点击「下载」 | 向模型固定地址发起 **HTTPS `HEAD` / `GET`（含 `Range` 断点续传）** | 仅在用户主动点击且关闭「离线模式」时触发 |
 | 在「模型管理」点击「手动导入本地文件」 | **无**（校验 SHA-256 后原子落盘） | 100% 离线可用 |
 
@@ -112,6 +113,7 @@ Loopforge 使用纯 Rust 组合 **`symphonia`（解码）+ `rubato`（重采样�
 | :--- | :--- | ---: | :--- | :--- | :--- |
 | `drone-v2.onnx` | 默认调性/主音检测 | 0.44 MB | 内置安装包 | MIT | 允许 |
 | `UVR-MDX-NET-Inst_HQ_3.onnx` | 2 轨分轨（伴奏 / 人声） | 63.7 MB | 按需下载 / 手动导入 | MIT | 允许 |
+| `htdemucs_6s_fp16weights.onnx` | 6 轨分轨（含吉他 / 钢琴） | 130.1 MB | 按需下载 / 手动导入 | **MIT（导出仓库）/ Meta Research（权重提示）** | **按非商用保守标注** |
 | `adtof_frame_rnn.onnx` | 5 分类鼓组转 MIDI | 2.07 MB | 按需下载 / 手动导入 | **CC BY-NC-SA 4.0** | **禁止商用** |
 | `SheetSage2-Refined`（预留） | 可选日摇/动漫调性升级路径 | ~2.77 GB | 外部 / 分片 / 手动导入（暂未接入主链路） | **CC BY-NC 4.0** | **禁止商用** |
 
@@ -155,7 +157,8 @@ loopforge-cli --list-models                                     # 列出模型�
 loopforge-cli --import-model mdx-net-2stem /path/to/model.onnx  # 离线校验并导入模型
 loopforge-cli --export-wav input.mp3 out.wav --rate 44100       # 解码重采样导出 WAV
 loopforge-cli --detect-key song.mp3                             # 调性/主音检测（JSON）
-loopforge-cli --separate-stems song.mp3 ./stems_out             # 2 轨分轨导出 WAV
+loopforge-cli --separate-stems song.mp3 ./stems_out                          # 2 轨分轨导出 WAV
+loopforge-cli --separate-stems song.mp3 ./stems_out --model htdemucs-6s      # 6 轨分轨导出 WAV
 loopforge-cli --transcribe-drums drums.wav drums.mid --bpm 120  # ADTOF 鼓组 MIDI
 loopforge-cli --transcribe-bass bass.wav bass.mid --bpm 120     # pYIN+Viterbi 贝斯 MIDI
 ```

@@ -2,6 +2,20 @@
 
 所有重要变更均记录于此。版本号遵循语义化版本规范。
 
+## [Unreleased]
+
+### 新增
+- **6 轨分离（`htdemucs_6s_fp16weights.onnx`）**：泛化 `SeparatedStems` / `StemSeparator` / `StemKind`，新增 `chunked_overlap_add_multi` 与 `HtDemucs6sSeparator`（固定 `[drums, bass, other, vocals, guitar, piano]` 顺序，内嵌 STFT/ISTFT），支持模型切换、分段进度条、动态轨道勾选、单轨 WAV 导出以及合并导出无吉他伴奏 WAV；Worker 侧对 2 轨/6 轨重会话互斥加载并在空闲 120 秒后懒释放 6 轨会话。
+- **命令行支持**：`loopforge-cli --separate-stems` 新增 `--model mdx-net-2stem|htdemucs-6s` 参数；模型注册表新增 `htdemucs-6s`（SHA-256 `7ce55792e2231c93fbf92de95f5fd5b3a5e6c89f7db690dfd693e8f1dce56869`，136,428,532 字节）。
+- **轻量偏好持久化**：原子保存并恢复主题、语言、离线模式、调性模型、分轨模型与 BPM（`preferences.json`）。
+
+### 修复与改进
+- **会话线程安全**：为 `ManagedSession` 移除 `Send`/`Sync` 自动实现（`PhantomData<*const ()>`）并增加运行时 `ThreadId` 校验；同步移除 `KeyDetector`/`DrumTranscriber`/`StemSeparator` 的 `Send` 约束。
+- **深色模式图标与控件对比度**：将 11 个 Lucide SVG 描边统一改为 `#FFFFFF` 以修复 `egui` 乘法着色变黑问题；新增统一带框 `icon_button()` 替换所有裸 `.frame(false)` 图标按钮；增强 `primary_button`/`secondary_button` 禁用态区分度；为 BPM `DragValue` 增加边框容器与悬停提示。
+- **错误本地化与边界防护**：重构 `InferenceError` 与 `DspError`，移除 Rust Debug 张量维度字符串，新增 `LocalizedError` 统一格式化中英文可操作提示；补充 ADTOF 重采样后最小长度校验（`ADTOF_MIN_SAMPLES_44K = 2048`）并统一鼓/贝斯/调性/分轨对空音频和极短音频的报错策略；修复 `ModelUpdated` 在非就绪状态下误弹绿色成功横幅的问题。
+- **下载续传优化**：当 `HEAD` 响应缺少 `Content-Length` 且本地存在 `.part` 文件时，先进行非破坏性 SHA-256 校验，完整则直接原子落盘（零冗余 `GET`），不完整则保留 `.part` 继续 `Range` 续传。
+- **视觉体系打磨**：收敛至 2 级全局圆角（4/8）与 3 级间距（4/8/16）、超暗底色+单一强调色、主分轨卡片强调描边、空波形虚线框与柱状剪影占位，并将品牌标识与版本号纳入状态栏布局流。
+
 ## [0.1.1] - 2026-12-21
 
 ### 修复

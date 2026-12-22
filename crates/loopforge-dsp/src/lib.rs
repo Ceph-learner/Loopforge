@@ -18,8 +18,8 @@ pub use cqt::{
     DRONE_PAD_SEMI, DRONE_SR, DroneCqtExtractor,
 };
 pub use drums::{
-    AdtofDrumTranscriber, AdtofPeakConfig, DrumClass, DrumHit, DrumTranscriber, pick_drum_peaks,
-    write_drums_midi,
+    ADTOF_MIN_SAMPLES_44K, AdtofDrumTranscriber, AdtofPeakConfig, DrumClass, DrumHit,
+    DrumTranscriber, pick_drum_peaks, prepare_adtof_waveform, write_drums_midi,
 };
 pub use error::DspError;
 pub use key_detect::{
@@ -27,6 +27,9 @@ pub use key_detect::{
     SheetSage2UpgradeDescriptor, Tonic,
 };
 pub use separation::{
-    MdxConfig, MdxNet2StemSeparator, SeparatedStems, StemSeparator, chunked_overlap_add,
-    derive_residual_stems, istft_stereo, mdx_istft_chunk, mdx_stft_chunk, stft_stereo,
+    HTDEMUCS_6S_OVERLAP_RATIO, HTDEMUCS_6S_SAMPLE_RATE, HTDEMUCS_6S_SEGMENT_SAMPLES,
+    HTDEMUCS_6S_STEMS, HtDemucs6sSeparator, MDX_2STEM_KINDS, MdxConfig, MdxNet2StemSeparator,
+    SeparatedStems, SeparationModelKind, StemKind, StemSeparator, chunked_overlap_add,
+    chunked_overlap_add_multi, derive_residual_stems, istft_stereo, mdx_istft_chunk,
+    mdx_stft_chunk, pack_htdemucs_chunk, stft_stereo, unpack_htdemucs_output,
 };

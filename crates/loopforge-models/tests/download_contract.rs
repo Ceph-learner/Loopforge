@@ -217,3 +217,149 @@ fn corrupted_download_fails_checksum_and_never_promotes_file() {
     assert!(!store.model_path(ModelId::MdxNet2Stem).exists());
     assert!(!store.part_path(ModelId::MdxNet2Stem).exists());
 }
+
+fn spawn_no_content_length_head_server(
+    payload: Vec<u8>,
+) -> (
+    String,
+    Arc<std::sync::atomic::AtomicUsize>,
+    Arc<AtomicBool>,
+    thread::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(false).unwrap();
+    let addr = listener.local_addr().unwrap();
+    let get_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let get_count_ret = Arc::clone(&get_count);
+    let saw_range = Arc::new(AtomicBool::new(false));
+    let saw_range_ret = Arc::clone(&saw_range);
+    let done = Arc::new(AtomicBool::new(false));
+
+    let handle = thread::spawn(move || {
+        // Set a brief read/accept timeout via a loop of incoming connections stopped by done flag.
+        let _ = listener.set_nonblocking(true);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !done.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            let Ok((mut stream, _)) = listener.accept() else {
+                thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            };
+            let _ = stream.set_nonblocking(false);
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let mut range_start: Option<usize> = None;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                if let Some(rest) = line.to_ascii_lowercase().strip_prefix("range: bytes=")
+                    && let Some(start_str) = rest.trim().split('-').next()
+                {
+                    range_start = start_str.parse::<usize>().ok();
+                }
+            }
+
+            if request_line.starts_with("HEAD ") {
+                let header = "HTTP/1.1 200 OK\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n";
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.flush();
+                continue;
+            }
+
+            get_count.fetch_add(1, Ordering::SeqCst);
+            if let Some(start) = range_start {
+                saw_range.store(true, Ordering::SeqCst);
+                let slice = &payload[start.min(payload.len())..];
+                let header = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {}-{}/{}\r\nConnection: close\r\n\r\n",
+                    slice.len(),
+                    start,
+                    payload.len().saturating_sub(1),
+                    payload.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(slice);
+                let _ = stream.flush();
+                done.store(true, Ordering::SeqCst);
+                break;
+            }
+
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(&payload);
+            let _ = stream.flush();
+            done.store(true, Ordering::SeqCst);
+            break;
+        }
+    });
+
+    (
+        format!("http://{addr}/model.onnx"),
+        get_count_ret,
+        saw_range_ret,
+        handle,
+    )
+}
+
+#[test]
+fn resume_without_content_length_verifies_complete_part_with_zero_get_requests() {
+    let payload: Vec<u8> = (0..8_192_usize).map(|i| ((i * 13) % 251) as u8).collect();
+    let expected = sha256_bytes(&payload);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ModelStore::with_root(dir.path().to_path_buf()).unwrap();
+    // Use SheetSage2RefinedKey so spec.expected_bytes (2.77 GB) does not match payload.len()
+    store.set_hash_override(ModelId::SheetSage2RefinedKey, &expected);
+    fs::write(store.part_path(ModelId::SheetSage2RefinedKey), &payload).unwrap();
+
+    let (url, get_count, _saw_range, server) = spawn_no_content_length_head_server(payload.clone());
+    let mut updates = Vec::new();
+    let final_path = store
+        .download_with_resume(ModelId::SheetSage2RefinedKey, &url, |p| updates.push(p))
+        .unwrap();
+    // Note: on the fixed path no GET arrives, so server stops at its deadline; check result first.
+    assert_eq!(get_count.load(Ordering::SeqCst), 0);
+    assert_eq!(fs::read(&final_path).unwrap(), payload);
+    assert!(!store.part_path(ModelId::SheetSage2RefinedKey).exists());
+    assert_eq!(
+        updates.last().unwrap().downloaded_bytes,
+        payload.len() as u64
+    );
+    drop(server);
+}
+
+#[test]
+fn resume_without_content_length_preserves_incomplete_part_and_uses_range() {
+    let payload: Vec<u8> = (0..8_192_usize).map(|i| ((i * 17) % 251) as u8).collect();
+    let expected = sha256_bytes(&payload);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = ModelStore::with_root(dir.path().to_path_buf()).unwrap();
+    store.set_hash_override(ModelId::SheetSage2RefinedKey, &expected);
+    let half = payload.len() / 2;
+    fs::write(
+        store.part_path(ModelId::SheetSage2RefinedKey),
+        &payload[..half],
+    )
+    .unwrap();
+
+    let (url, get_count, saw_range, server) = spawn_no_content_length_head_server(payload.clone());
+    let final_path = store
+        .download_with_resume(ModelId::SheetSage2RefinedKey, &url, |_| {})
+        .unwrap();
+    server.join().unwrap();
+
+    assert_eq!(get_count.load(Ordering::SeqCst), 1);
+    assert!(saw_range.load(Ordering::SeqCst));
+    assert_eq!(fs::read(&final_path).unwrap(), payload);
+}
