@@ -68,5 +68,11 @@ This file tracks internal engineering sessions, verification scope, and observed
     - `real_htdemucs_6s_end_to_end_when_model_present`: **passed** (~92 s debug CPU EP with 2 intra threads, all 6 stems finite with exact frame counts)
     - `real_drone_v2_end_to_end_key_detection_on_harmonic_progression`: **passed** (`24.2 ms`, `C Minor`)
     - `real_ort_loads_and_runs_drone_v2_when_runtime_available`: **passed** (including `owner_thread()` assertion)
+- **GitHub Actions CI Run `50956324272`** (branch `feat/round2-p0-p1-p2-6stem`, commit `4801243`, 5/5 passed):
+  - `check-fmt-clippy (ubuntu-24.04)`: passed (`35s`)
+  - `check-fmt-clippy (windows-latest)`: passed (`1m32s`)
+  - `test-linux`: passed (`53s`)
+  - `test-windows`: passed (`2m5s`)
+  - `cargo-deny`: passed (`53s`)
 - **Pending Manual Verification (Windows 11 + RTX 5060 Ti 8 GB VRAM / 16 GB RAM)**:
   - Real Windows WASAPI capture, DirectML GPU execution speed for `htdemucs_6s` & `UVR-MDX-NET-Inst_HQ_3`, interactive dark/light visual check, and clean exit per [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md).
