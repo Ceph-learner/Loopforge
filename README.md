@@ -30,7 +30,7 @@ Loopforge 使用纯 Rust + 原生 `egui` + ONNX Runtime（动态加载）构建�
 
 ## 快速上手
 
-1. **下载**：前往 [Releases](https://github.com/Ceph-learner/Loopforge/releases) 下载安装版 `Loopforge-v0.1.3-Setup-Windows-x64.exe`，或免安装便携版 `Loopforge-v0.1.3-Windows-x64-Portable.zip`。
+1. **下载**：前往 [Releases](https://github.com/Ceph-learner/Loopforge/releases) 下载安装版 `Loopforge-v0.1.4-Setup-Windows-x64.exe`，或免安装便携版 `Loopforge-v0.1.4-Windows-x64-Portable.zip`。
 2. **开箱启动**：双击运行 `Loopforge.exe`。
    - 发行包已随附微软官方 **`onnxruntime.dll`（DirectML 1.24.4，支持核显/独显加速并自动回退 CPU）**。
    - 调性检测模型 **`drone-v2.onnx`（0.44 MB，MIT）已内置**，无需联网即可直接使用。
@@ -127,7 +127,7 @@ Loopforge 使用纯 Rust 组合 **`symphonia`（解码）+ `rubato`（重采样�
 - **参考配置**：Windows 11 · RTX 5060 Ti 8 GB 显存 · 16 GB 内存（CI 已验证双平台构建、单测、`drone-v2` 真实 ONNX 推理及便携包无环境变量自动加载 `onnxruntime.dll`；真实声卡环回、DirectML GPU 吞吐与桌面交互需按 [WINDOWS_VERIFICATION.md](docs/WINDOWS_VERIFICATION.md) 在真机复测）。
 - **SmartScreen 提示**：发行包暂未代码签名，首次运行时 Windows 可能弹出保护提示，点击「更多信息 → 仍要运行」即可。建议在 PowerShell 中校验 Release 附件中的 `SHA256SUMS.txt`：
   ```powershell
-  Get-FileHash .\Loopforge-v0.1.3-Setup-Windows-x64.exe -Algorithm SHA256
+  Get-FileHash .\Loopforge-v0.1.4-Setup-Windows-x64.exe -Algorithm SHA256
   ```
 
 ---

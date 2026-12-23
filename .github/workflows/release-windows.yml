@@ -230,12 +230,11 @@ jobs:
           | ``Loopforge-$($env:RELEASE_TAG)-Windows-x64-Portable.zip`` | 免安装便携版，解压后双击 ``Loopforge.exe`` 即可使用 |
           | ``SHA256SUMS.txt`` | 安装包与便携包的 SHA-256 校验摘要 |
 
-          ### 本次更新（相较 v0.1.2）
-          - **修复 DirectML 调性检测崩溃**：``drone-v2``（0.44 MB）默认改用 CPU 执行以避开 DirectML 动态 ``Reshape`` 节点（``node_Reshape_103``）报错；``ManagedSession`` 新增 ``fallback_to_cpu()``，在调性/鼓组/2 轨/6 轨运行期报错时自动切回 CPU 重试一次。
-          - **进程列表优化**：通过 ``wasapi`` ``AudioSessionManager`` 识别正在发声/有音频会话的 PID 并置顶显示，折叠同名多进程树、默认隐藏静默系统进程，新增自动刷新、搜索框（按名称/PID）与「显示系统进程」开关。
-          - **实时捕获计时与静音提醒**：录制时「停止捕获」旁显示 ``● MM:SS.t`` 实时计时，波形区实时滚动绘制；超过 3 秒仍近乎无声时提示检查播放器或切换系统默认环回；已加载音频显示峰值 dB / 静音状态。
-          - **模型下载系统代理与交互**：启用 ``reqwest/system-proxy``；拆分独立 ``DownloadWorker`` 避免阻塞推理；点击下载立即显示转圈与连接进度；新增「复制链接」按钮；0 字节连接失败准确提示检查网络/系统代理或手动导入，不再误报已保留 ``.part``。
-          - **模型管理弹窗与分轨引导**：增加默认尺寸/最大高度与垂直滚动条以恢复上下拖动，并在弹窗内直接展示状态横幅；「离线模式」开关移入弹窗并附带说明（仅开启时在状态栏显示徽章）；分轨卡片在模型未安装时显示内联快捷入口按钮。
+          ### 本次更新（相较 v0.1.3）
+          - **独立原生「模型管理」窗口**：改用独立 OS 视口，支持四边/四角自由拉伸尺寸，并可拖出主窗口外或移动至副屏；再次点击顶栏「模型管理」可自动还原并聚焦。
+          - **默认同级目录存储与旧版自动迁移**：模型与 ``preferences.json`` 默认优先存放在 ``Loopforge.exe`` 同级 ``data\``（``data\models\``），导出 WAV/MIDI 默认指向源音频同级目录（实时捕获则指向 ``Loopforge.exe`` 同级 ``output\``），避免占用 C 盘系统目录；启动时自动将旧版 ``%LOCALAPPDATA%\Loopforge\data`` 内已知模型与断点缓存迁出 C 盘；模型管理窗口新增「打开目录」「更换目录...」「恢复默认」按钮（GUI 与 CLI 共用配置）。
+          - **多模型并发下载、暂停/继续与自动换源**：支持多个模型独立并发下载，下载中显示「暂停」「换源」按钮，并实时展示当前源域名与下载速度（``KB/s`` / ``MB/s``）；内置 ``gh-proxy.com`` / ``ghproxy.net`` / ``hf-mirror.com`` 国内镜像候选与官方源回退策略（自动换源 / 国内镜像优先 / 官方源优先），连接失败、``hf-mirror.com`` 非国内回跳或连续低速时自动保留断点并切源通过 HTTP ``Range`` 续传，所有来源统一执行严格 SHA-256 校验。
+          - **界面细节与导出修复**：进度条文字移至 ``6 px`` 细条上方以消除低进度时的暗字遮挡与裁剪；低音量捕获波形自动应用最高 ``8×`` 视觉放大并标注倍率（真实峰值 dB 读数不变）；分轨或鼓组模型尚未安装时禁用对应按钮并附悬停引导；补全 ``{base}.wav`` / ``{base}_drums.mid`` / ``{base}_bass.mid`` 默认文件名与 MIDI 导出成功提示。
 
           ### 开箱包含
           - ``Loopforge.exe``（原生 ``egui`` 桌面界面，中英实时切换、明暗双主题、系统 CJK 字体回退）与 ``loopforge-cli.exe``（命令行工具）
@@ -245,8 +244,8 @@ jobs:
           - 注册 ``UVR-MDX-NET-Inst_HQ_3.onnx``（MIT，2 轨分轨）、``htdemucs_6s_fp16weights.onnx``（130.1 MB，6 轨分轨，MIT 导出仓库 / Meta 权重研究许可提示，按非商用保守标注）与 ``adtof_frame_rnn.onnx``（**CC BY-NC-SA 4.0 禁止商用**，鼓组转 MIDI）的 SHA-256 与下载地址，可在软件内「模型管理」中按需断点续传下载或手动导入本地文件
 
           ### 验证范围与注意事项
-          - 本次发布在 GitHub Actions ``windows-latest`` 完成构建、单测、DirectML ``onnxruntime.dll`` 真实推理，以及**无环境变量搬迁便携包冒烟测试**（自动识别同目录 DLL、验证 ``drone-v2`` 与 ``htdemucs-6s`` 模型槽位并完成调性检测）。
-          - 真实 **Windows 11 声卡默认环回 / 指定进程环回捕获、RTX 5060 Ti DirectML GPU 加速与 6 轨试听效果、桌面端深浅模式交互**仍需用户在真机按 [WINDOWS_VERIFICATION.md](https://github.com/Ceph-learner/Loopforge/blob/main/docs/WINDOWS_VERIFICATION.md) 复测确认。
+          - 本次发布在 GitHub Actions ``windows-latest`` 完成构建、单测、DirectML ``onnxruntime.dll`` 真实推理，以及**无环境变量搬迁便携包冒烟测试**（自动识别同目录 DLL、验证 ``models_dir`` 位于同级 ``data\models``、检查 ``drone-v2`` 与 ``htdemucs-6s`` 模型槽位并完成调性检测）。
+          - 真实 **Windows 11 独立原生窗口双屏拖拽手感、国内镜像实际下载速度与自动换源、``v0.1.3`` 升级自动迁移、声卡环回与 DirectML GPU 吞吐**仍需用户在真机按 [WINDOWS_VERIFICATION.md](https://github.com/Ceph-learner/Loopforge/blob/main/docs/WINDOWS_VERIFICATION.md) 复测确认。
           - 发行包暂未进行代码签名，首次运行时 Windows 可能弹出 SmartScreen 提示；请先对照 ``SHA256SUMS.txt`` 校验哈希，再点击「更多信息 → 仍要运行」。
           - **范围提醒**：不包含和弦/吉他指法识别、不支持 WMA 解码、仅导出 WAV（不编码 MP3/AAC）。
 
