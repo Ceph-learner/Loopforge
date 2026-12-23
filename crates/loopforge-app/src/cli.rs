@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use crate::prefs::UserPreferences;
 use loopforge_audio::{decode_file, list_capturable_processes, resample_buffer, write_wav_f32};
 use loopforge_dsp::{
     AdtofDrumTranscriber, AdtofPeakConfig, BassTranscriber, DroneV2KeyDetector, DrumTranscriber,
@@ -8,7 +9,9 @@ use loopforge_dsp::{
     StemSeparator, write_bass_midi, write_drums_midi,
 };
 use loopforge_inference::{ProviderPreference, ensure_ort_initialized, probe_runtime};
-use loopforge_models::{ModelId, ModelStatus, ModelStore, all_model_specs};
+use loopforge_models::{
+    ModelId, ModelStatus, ModelStore, all_model_specs, resolve_default_data_dir,
+};
 
 /// Embedded `drone-v2.onnx` (MIT, 462,056 bytes), verified via SHA-256 on extraction.
 pub const BUNDLED_DRONE_V2_BYTES: &[u8] = include_bytes!("../../../assets/models/drone-v2.onnx");
@@ -83,8 +86,19 @@ fn print_help() {
     );
 }
 
+fn open_default_store() -> Result<ModelStore, String> {
+    let data_dir = resolve_default_data_dir().map_err(|e| e.to_string())?;
+    let prefs = UserPreferences::load_or_default(&UserPreferences::path_for_data_dir(&data_dir));
+    if let Some(custom) = prefs.custom_models_dir
+        && let Ok(store) = ModelStore::with_root(custom)
+    {
+        return Ok(store);
+    }
+    ModelStore::with_root(data_dir.join("models")).map_err(|e| e.to_string())
+}
+
 fn cmd_probe_runtime() -> Result<(), String> {
-    let store = ModelStore::default_store().map_err(|e| e.to_string())?;
+    let store = open_default_store()?;
     ensure_bundled_models(&store);
     let probe = probe_runtime(None, Some(store.root()));
     let payload = serde_json::json!({
@@ -97,7 +111,7 @@ fn cmd_probe_runtime() -> Result<(), String> {
 }
 
 fn cmd_list_models() -> Result<(), String> {
-    let store = ModelStore::default_store().map_err(|e| e.to_string())?;
+    let store = open_default_store()?;
     ensure_bundled_models(&store);
     let entries: Vec<_> = all_model_specs()
         .iter()
@@ -135,7 +149,7 @@ fn cmd_import_model(args: &[String]) -> Result<(), String> {
         return Err("usage: --import-model <id> <file>".to_string());
     }
     let id = ModelId::from_str(&args[0]).map_err(|e| e.to_string())?;
-    let store = ModelStore::default_store().map_err(|e| e.to_string())?;
+    let store = open_default_store()?;
     let installed = store
         .import_local_file(id, &PathBuf::from(&args[1]))
         .map_err(|e| e.to_string())?;
@@ -187,7 +201,7 @@ fn cmd_detect_key(args: &[String]) -> Result<(), String> {
     if args.len() != 1 {
         return Err("usage: --detect-key <input>".to_string());
     }
-    let store = ModelStore::default_store().map_err(|e| e.to_string())?;
+    let store = open_default_store()?;
     ensure_bundled_models(&store);
     ensure_ort_initialized(None, Some(store.root())).map_err(|e| e.to_string())?;
 
@@ -233,7 +247,7 @@ fn cmd_separate_stems(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let store = ModelStore::default_store().map_err(|e| e.to_string())?;
+    let store = open_default_store()?;
     let audio = decode_file(&input).map_err(|e| e.to_string())?;
     let stems = match model {
         SeparationModelKind::MdxNet2Stem => {
@@ -290,7 +304,7 @@ fn cmd_transcribe_drums(args: &[String]) -> Result<(), String> {
     let output = PathBuf::from(&args[1]);
     let bpm = parse_bpm(&args[2..])?;
 
-    let store = ModelStore::default_store().map_err(|e| e.to_string())?;
+    let store = open_default_store()?;
     let ModelStatus::Ready { path, .. } = store.status(ModelId::AdtofDrums) else {
         return Err(
             "adtof_frame_rnn.onnx (CC BY-NC-SA 4.0) is not installed or failed verification. Import or download it first via the Model Manager or --import-model adtof-drums <file>."

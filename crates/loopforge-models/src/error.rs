@@ -35,6 +35,14 @@ pub enum ModelError {
     },
 
     #[error(
+        "Download of model '{model}' was paused at {downloaded_bytes} bytes. Partial data is kept on disk so you can resume anytime."
+    )]
+    DownloadPaused {
+        model: String,
+        downloaded_bytes: u64,
+    },
+
+    #[error(
         "Unknown model identifier '{0}'. Valid values: drone-v2, mdx-net-2stem, htdemucs-6s, adtof-drums, sheetsage2-refined-key."
     )]
     InvalidModelId(String),

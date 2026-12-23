@@ -3,7 +3,9 @@ use std::path::PathBuf;
 
 use loopforge_audio::AudioProcessInfo;
 use loopforge_dsp::{KeyDetectionResult, KeyDetectorKind, SeparationModelKind, StemKind};
-use loopforge_models::{DownloadProgress, ModelId, ModelStatus, all_model_specs};
+use loopforge_models::{
+    DownloadProgress, DownloadSourcePolicy, ModelId, ModelStatus, all_model_specs,
+};
 
 use crate::i18n::Language;
 use crate::theme::ThemeMode;
@@ -43,6 +45,7 @@ pub struct ModelRowState {
     pub commercial_use_allowed: bool,
     pub expected_sha256_prefix: Option<String>,
     pub has_download_url: bool,
+    pub has_multiple_sources: bool,
     pub download_url: Option<String>,
     pub is_downloading: bool,
     pub status: ModelStatus,
@@ -94,8 +97,10 @@ pub struct LoopforgeUiState {
     pub drum_hit_count: Option<usize>,
     pub bass_note_count: Option<usize>,
 
-    // Model manager modal
+    // Model manager window
     pub models_dir: PathBuf,
+    pub using_custom_models_dir: bool,
+    pub download_source_policy: DownloadSourcePolicy,
     pub show_model_manager: bool,
     pub model_modal_banner: Option<ActionBanner>,
     pub model_rows: Vec<ModelRowState>,
@@ -120,7 +125,8 @@ impl Default for LoopforgeUiState {
                     loopforge_models::HashPolicy::VerifiedSha256(h) => Some(h[..12].to_string()),
                     loopforge_models::HashPolicy::PendingVerification => None,
                 },
-                has_download_url: !spec.default_urls.is_empty(),
+                has_download_url: !spec.default_urls.is_empty() || !spec.mirror_urls.is_empty(),
+                has_multiple_sources: spec.has_multiple_sources(),
                 download_url: spec.default_urls.first().map(|u| (*u).to_string()),
                 is_downloading: false,
                 status: ModelStatus::NotInstalled,
@@ -167,6 +173,8 @@ impl Default for LoopforgeUiState {
             drum_hit_count: None,
             bass_note_count: None,
             models_dir: PathBuf::from("<unresolved>"),
+            using_custom_models_dir: false,
+            download_source_policy: DownloadSourcePolicy::Auto,
             show_model_manager: false,
             model_modal_banner: None,
             model_rows,
@@ -199,6 +207,12 @@ pub enum UiCommand {
     RunBassTranscription,
     ExportBassMidi,
     DownloadModel(ModelId),
+    PauseModelDownload(ModelId),
+    SwitchModelSource(ModelId),
+    SetDownloadSourcePolicy(DownloadSourcePolicy),
+    OpenModelsDir,
+    ChangeModelsDir,
+    ResetModelsDir,
     ImportModelFile(ModelId),
     DismissBanner,
     DismissModelBanner,

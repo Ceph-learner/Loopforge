@@ -109,7 +109,7 @@ jobs:
           2. 2 轨分轨（UVR-MDX-NET-Inst_HQ_3.onnx，MIT）、6 轨分轨（htdemucs_6s_fp16weights.onnx，含吉他/钢琴，MIT 导出仓库 / Meta 权重研究许可提示，按非商用保守标注）与鼓组转写（adtof_frame_rnn.onnx，CC BY-NC-SA 4.0 非商用）可在“模型管理”中按需下载或手动导入本地文件（仅校验 SHA-256）。
           3. 贝斯转 MIDI 为纯 Rust pYIN + Viterbi 实现，无需额外下载模型。
           4. 命令行工具请运行 loopforge-cli.exe --help。
-          5. 所有模型统一保存于 %LOCALAPPDATA%\Loopforge\models\，不会随工作目录漂移。
+          5. 所有模型与配置默认保存于 Loopforge.exe 同级 data\models\，导出文件默认保存在源音频同级目录（实时捕获则保存在 Loopforge.exe 同级 output\），避免堆积 C 盘；若程序目录只读则回退至 %LOCALAPPDATA%\Loopforge\data\，也可在「模型管理」中手动更换或打开目录。
           6. 若系统提示 SmartScreen，请先对照 Release 中的 SHA256SUMS.txt 校验哈希，再选择“更多信息 -> 仍要运行”。
           "@ | Set-Content -Path (Join-Path $pkgDir "README-使用说明.txt") -Encoding utf8
 
@@ -133,6 +133,10 @@ jobs:
             Write-Host "Auto-discovered runtime:" $probe.runtime.runtime_library_path
 
             $models = .\loopforge-cli.exe --list-models | ConvertFrom-Json
+            if (-not $models.models_dir.StartsWith($smokeDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+              throw "Expected co-located portable models_dir under '$smokeDir', got '$($models.models_dir)'!"
+            }
+            Write-Host "Co-located models_dir:" $models.models_dir
             $drone = $models.models | Where-Object { $_.id -eq "drone-v2" }
             if (-not $drone.status.Ready) {
               throw "Bundled drone-v2 model was not Ready!"

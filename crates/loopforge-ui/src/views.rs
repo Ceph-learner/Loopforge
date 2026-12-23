@@ -1,16 +1,24 @@
-use egui::{Align, Context, CornerRadius, Layout, ProgressBar, RichText, ScrollArea, Ui, Window};
+use egui::{
+    Align, Context, CornerRadius, Layout, RichText, ScrollArea, Ui, ViewportBuilder, ViewportClass,
+    ViewportCommand, ViewportId,
+};
 use loopforge_audio::{AudioProcessInfo, filter_processes};
 use loopforge_dsp::{KeyDetectorKind, SeparationModelKind};
-use loopforge_models::{ModelId, ModelStatus};
+use loopforge_models::{DownloadSourcePolicy, ModelId, ModelStatus};
 
 use crate::i18n::{Language, UiText, text_for};
 use crate::icons::{Icon, brand_mark_image};
 use crate::state::{ActionBanner, BannerKind, LoopforgeUiState, SourceMode, UiCommand};
 use crate::theme::{DesignTokens, ThemeMode, apply_theme};
 use crate::widgets::{
-    actionable_banner, card_frame, emphasized_card_frame, icon_button, numeric_input_frame,
-    primary_button, secondary_button, status_pill, waveform_view,
+    actionable_banner, card_frame, emphasized_card_frame, icon_button, labeled_progress_bar,
+    numeric_input_frame, primary_button, secondary_button, status_pill, waveform_view,
 };
+
+/// Stable viewport identifier for the independent native Model Manager OS window.
+pub fn model_manager_viewport_id() -> ViewportId {
+    ViewportId::from_hash_of("loopforge_model_manager")
+}
 
 /// Render the full Loopforge UI frame and return emitted commands.
 /// Pure presentation logic: never performs disk I/O, network calls, or inference directly.
@@ -80,7 +88,7 @@ pub fn render_root(ui: &mut Ui, state: &mut LoopforgeUiState) -> Vec<UiCommand> 
         });
 
     if state.show_model_manager {
-        render_model_manager_modal(&ctx, &t, &tx, state, &mut cmds);
+        render_model_manager_window(&ctx, &t, &tx, state, &mut cmds);
     }
 
     cmds
@@ -124,7 +132,14 @@ fn render_top_bar(
             }
 
             if secondary_button(ui, t, tx.models_btn, true).clicked() {
-                state.show_model_manager = !state.show_model_manager;
+                if state.show_model_manager {
+                    let vp = model_manager_viewport_id();
+                    ui.ctx()
+                        .send_viewport_cmd_to(vp, ViewportCommand::Minimized(false));
+                    ui.ctx().send_viewport_cmd_to(vp, ViewportCommand::Focus);
+                } else {
+                    state.show_model_manager = true;
+                }
             }
         });
     });
@@ -354,7 +369,7 @@ fn render_waveform_card(
         } else {
             (state.waveform_peaks.as_slice(), tx.waveform_empty_hint)
         };
-        waveform_view(ui, t, peaks, state.live_peak, hint);
+        waveform_view(ui, t, peaks, state.live_peak, hint, tx.waveform_zoom_prefix);
 
         if state.is_capturing && state.capture_wall_secs > 3.0 && state.capture_max_peak < 0.001 {
             ui.add_space(t.space_xs);
@@ -443,14 +458,13 @@ fn render_key_card(
                 });
             });
             ui.add_space(t.space_xs);
-            ui.add(
-                ProgressBar::new(res.confidence.clamp(0.0, 1.0)).text(format!(
-                    "{} {:.1}%  •  {:.0} ms",
-                    tx.confidence_prefix,
-                    res.confidence * 100.0,
-                    res.elapsed_ms
-                )),
+            let label = format!(
+                "{} {:.1}%  •  {:.0} ms",
+                tx.confidence_prefix,
+                res.confidence * 100.0,
+                res.elapsed_ms
             );
+            labeled_progress_bar(ui, t, res.confidence, &label);
             ui.add_space(t.space_xs);
             ui.horizontal_wrapped(|ui| {
                 for (cand, score) in &res.top_candidates {
@@ -560,7 +574,7 @@ fn render_stems_card(
                 (0.0, format!("{} ...", tx.sep_progress_prefix))
             };
             ui.add_space(t.space_xs);
-            ui.add(ProgressBar::new(frac).text(label));
+            labeled_progress_bar(ui, t, frac, &label);
         }
         ui.add_space(t.space_sm);
         ui.horizontal_wrapped(|ui| {
@@ -581,9 +595,17 @@ fn render_stems_card(
         });
         ui.add_space(t.space_sm);
         ui.horizontal_wrapped(|ui| {
-            let can_run =
-                state.audio_label.is_some() && !state.is_capturing && state.busy_label.is_none();
-            if secondary_button(ui, t, tx.separate_stems_btn, can_run).clicked() {
+            let can_run = model_ready
+                && state.audio_label.is_some()
+                && !state.is_capturing
+                && state.busy_label.is_none();
+            let sep_btn = secondary_button(ui, t, tx.separate_stems_btn, can_run);
+            let sep_btn = if !model_ready {
+                sep_btn.on_disabled_hover_text(tx.stems_need_model_tip)
+            } else {
+                sep_btn
+            };
+            if sep_btn.clicked() {
                 cmds.push(UiCommand::RunStemSeparation);
             }
             if secondary_button(
@@ -617,6 +639,12 @@ fn render_midi_card(
     state: &mut LoopforgeUiState,
     cmds: &mut Vec<UiCommand>,
 ) {
+    let adtof_ready = state
+        .model_rows
+        .iter()
+        .find(|r| r.id == ModelId::AdtofDrums)
+        .is_some_and(|r| matches!(r.status, ModelStatus::Ready { .. }));
+
     card_frame(t).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(
@@ -639,11 +667,33 @@ fn render_midi_card(
             });
         });
         ui.label(RichText::new(tx.midi_desc).size(11.5).color(t.text_muted));
+        if !adtof_ready {
+            ui.add_space(t.space_xs);
+            ui.horizontal_wrapped(|ui| {
+                status_pill(
+                    ui,
+                    t,
+                    tx.drum_model_not_ready_tag,
+                    t.warn,
+                    t.warn.gamma_multiply(0.14),
+                );
+                if secondary_button(ui, t, tx.open_models_link, true).clicked() {
+                    cmds.push(UiCommand::OpenModelManager);
+                }
+            });
+        }
         ui.add_space(t.space_sm);
-        let can_run =
+        let audio_ready =
             state.audio_label.is_some() && !state.is_capturing && state.busy_label.is_none();
         ui.horizontal(|ui| {
-            if secondary_button(ui, t, tx.transcribe_drums_btn, can_run).clicked() {
+            let can_drums = adtof_ready && audio_ready;
+            let drums_btn = secondary_button(ui, t, tx.transcribe_drums_btn, can_drums);
+            let drums_btn = if !adtof_ready {
+                drums_btn.on_disabled_hover_text(tx.drums_need_model_tip)
+            } else {
+                drums_btn
+            };
+            if drums_btn.clicked() {
                 cmds.push(UiCommand::RunDrumTranscription);
             }
             if secondary_button(ui, t, tx.export_drums_btn, state.drum_hit_count.is_some())
@@ -660,7 +710,7 @@ fn render_midi_card(
             }
         });
         ui.horizontal(|ui| {
-            if secondary_button(ui, t, tx.transcribe_bass_btn, can_run).clicked() {
+            if secondary_button(ui, t, tx.transcribe_bass_btn, audio_ready).clicked() {
                 cmds.push(UiCommand::RunBassTranscription);
             }
             if secondary_button(ui, t, tx.export_bass_btn, state.bass_note_count.is_some())
@@ -683,24 +733,44 @@ fn format_bytes_mb(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
-fn render_model_manager_modal(
+fn format_speed(bytes_per_sec: u64) -> String {
+    if bytes_per_sec >= 1024 * 1024 {
+        format!("{:.1} MB/s", bytes_per_sec as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.0} KB/s", (bytes_per_sec as f64 / 1024.0).max(1.0))
+    }
+}
+
+fn source_policy_label(policy: DownloadSourcePolicy, tx: &UiText) -> &'static str {
+    match policy {
+        DownloadSourcePolicy::Auto => tx.source_policy_auto,
+        DownloadSourcePolicy::MirrorFirst => tx.source_policy_mirror,
+        DownloadSourcePolicy::OfficialFirst => tx.source_policy_official,
+    }
+}
+
+fn render_model_manager_window(
     ctx: &Context,
     t: &DesignTokens,
     tx: &UiText,
     state: &mut LoopforgeUiState,
     cmds: &mut Vec<UiCommand>,
 ) {
-    let mut open = state.show_model_manager;
+    let builder = ViewportBuilder::default()
+        .with_title(tx.modal_title)
+        .with_inner_size([820.0, 600.0])
+        .with_min_inner_size([560.0, 380.0])
+        .with_resizable(true);
+
+    let mut should_close = false;
     let mut copied_notice = false;
-    Window::new(tx.modal_title)
-        .open(&mut open)
-        .collapsible(false)
-        .movable(true)
-        .resizable(true)
-        .default_size([720.0, 480.0])
-        .min_size([520.0, 300.0])
-        .max_height(560.0)
-        .show(ctx, |ui| {
+
+    ctx.show_viewport_immediate(model_manager_viewport_id(), builder, |ui, class| {
+        if ui.ctx().input(|i| i.viewport().close_requested()) {
+            should_close = true;
+        }
+
+        let mut draw_body = |ui: &mut Ui| {
             if let Some(banner) = state.model_modal_banner.clone()
                 && actionable_banner(ui, t, &banner)
             {
@@ -710,10 +780,64 @@ fn render_model_manager_modal(
                 ui.add_space(t.space_xs);
             }
 
-            let mut offline = state.offline_mode;
-            if ui.checkbox(&mut offline, tx.offline_modal_label).changed() {
-                cmds.push(UiCommand::ToggleOfflineMode);
-            }
+            let any_downloading = state.model_rows.iter().any(|r| r.is_downloading);
+            ui.horizontal_wrapped(|ui| {
+                let mut offline = state.offline_mode;
+                if ui.checkbox(&mut offline, tx.offline_modal_label).changed() {
+                    cmds.push(UiCommand::ToggleOfflineMode);
+                }
+            });
+
+            ui.add_space(t.space_xs);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(tx.source_policy_label)
+                        .size(12.0)
+                        .color(t.text_muted),
+                );
+                let mut next_policy = state.download_source_policy;
+                egui::ComboBox::from_id_salt("download_source_policy_combo")
+                    .selected_text(source_policy_label(state.download_source_policy, tx))
+                    .show_ui(ui, |ui| {
+                        for policy in [
+                            DownloadSourcePolicy::Auto,
+                            DownloadSourcePolicy::MirrorFirst,
+                            DownloadSourcePolicy::OfficialFirst,
+                        ] {
+                            ui.selectable_value(
+                                &mut next_policy,
+                                policy,
+                                source_policy_label(policy, tx),
+                            );
+                        }
+                    });
+                if next_policy != state.download_source_policy {
+                    cmds.push(UiCommand::SetDownloadSourcePolicy(next_policy));
+                }
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if class == ViewportClass::EmbeddedWindow
+                        && secondary_button(ui, t, tx.close_btn, true).clicked()
+                    {
+                        should_close = true;
+                    }
+                    if state.using_custom_models_dir {
+                        let reset_btn = secondary_button(ui, t, tx.reset_dir_btn, !any_downloading)
+                            .on_disabled_hover_text(tx.change_dir_busy_tip);
+                        if reset_btn.clicked() {
+                            cmds.push(UiCommand::ResetModelsDir);
+                        }
+                    }
+                    let change_btn = secondary_button(ui, t, tx.change_dir_btn, !any_downloading)
+                        .on_disabled_hover_text(tx.change_dir_busy_tip);
+                    if change_btn.clicked() {
+                        cmds.push(UiCommand::ChangeModelsDir);
+                    }
+                    if secondary_button(ui, t, tx.open_dir_btn, true).clicked() {
+                        cmds.push(UiCommand::OpenModelsDir);
+                    }
+                });
+            });
 
             ui.label(
                 RichText::new(format!(
@@ -764,22 +888,33 @@ fn render_model_manager_modal(
                                 .as_deref()
                                 .map(|h| format!("SHA-256: {h}…"))
                                 .unwrap_or_else(|| tx.hash_pending.to_string());
-                            let status_meta = match &row.status {
-                                ModelStatus::Ready { .. } => (tx.status_ready, t.ok),
-                                ModelStatus::PartialDownload { .. } => (tx.status_partial, t.warn),
-                                ModelStatus::Corrupted { .. } => (tx.status_corrupted, t.danger),
-                                ModelStatus::NotInstalled => {
-                                    (tx.status_not_installed, t.text_muted)
+                            let (status_label, status_color) = match &row.status {
+                                ModelStatus::Ready { .. } => (tx.status_ready.to_string(), t.ok),
+                                ModelStatus::PartialDownload { downloaded_bytes } => (
+                                    format!(
+                                        "{} {}",
+                                        tx.status_partial,
+                                        format_bytes_mb(*downloaded_bytes)
+                                    ),
+                                    t.warn,
+                                ),
+                                ModelStatus::Corrupted { .. } => {
+                                    (tx.status_corrupted.to_string(), t.danger)
                                 }
-                                ModelStatus::UnconfiguredSlot => (tx.status_optional, t.text_muted),
+                                ModelStatus::NotInstalled => {
+                                    (tx.status_not_installed.to_string(), t.text_muted)
+                                }
+                                ModelStatus::UnconfiguredSlot => {
+                                    (tx.status_optional.to_string(), t.text_muted)
+                                }
                             };
                             ui.horizontal_wrapped(|ui| {
                                 status_pill(
                                     ui,
                                     t,
-                                    status_meta.0,
-                                    status_meta.1,
-                                    status_meta.1.gamma_multiply(0.14),
+                                    &status_label,
+                                    status_color,
+                                    status_color.gamma_multiply(0.14),
                                 );
                                 ui.label(
                                     RichText::new(hash_text)
@@ -798,31 +933,53 @@ fn render_model_manager_modal(
                                     if let Some(url) = &row.download_url
                                         && secondary_button(ui, t, tx.copy_url_btn, true).clicked()
                                     {
-                                        ctx.copy_text(url.clone());
+                                        ui.ctx().copy_text(url.clone());
                                         copied_notice = true;
                                     }
                                     if row.is_downloading {
-                                        secondary_button(ui, t, tx.downloading_btn, false);
+                                        if row.has_multiple_sources
+                                            && secondary_button(ui, t, tx.switch_source_btn, true)
+                                                .clicked()
+                                        {
+                                            cmds.push(UiCommand::SwitchModelSource(row.id));
+                                        }
+                                        if secondary_button(ui, t, tx.pause_btn, true).clicked() {
+                                            cmds.push(UiCommand::PauseModelDownload(row.id));
+                                        }
                                         ui.spinner();
                                     } else {
-                                        let can_download = !state.offline_mode
+                                        let is_ready =
+                                            matches!(row.status, ModelStatus::Ready { .. });
+                                        let is_partial = matches!(
+                                            row.status,
+                                            ModelStatus::PartialDownload { .. }
+                                        );
+                                        let dl_label = if is_partial {
+                                            tx.resume_btn
+                                        } else {
+                                            tx.download_btn
+                                        };
+                                        let can_download = !is_ready
+                                            && !state.offline_mode
                                             && row.has_download_url
                                             && row.expected_sha256_prefix.is_some();
-                                        if secondary_button(ui, t, tx.download_btn, can_download)
-                                            .on_disabled_hover_text(if state.offline_mode {
-                                                tx.download_disabled_offline
-                                            } else {
-                                                tx.download_disabled_unconfigured
-                                            })
-                                            .clicked()
-                                        {
+                                        let disabled_tip = if is_ready {
+                                            tx.download_ready_tip
+                                        } else if state.offline_mode {
+                                            tx.download_disabled_offline
+                                        } else {
+                                            tx.download_disabled_unconfigured
+                                        };
+                                        let btn = secondary_button(ui, t, dl_label, can_download)
+                                            .on_disabled_hover_text(disabled_tip);
+                                        if btn.clicked() {
                                             cmds.push(UiCommand::DownloadModel(row.id));
                                         }
                                     }
                                 });
                             });
                             if row.is_downloading || row.active_progress.is_some() {
-                                let (frac, text) = match row.active_progress {
+                                let (frac, text) = match &row.active_progress {
                                     Some(prog) => {
                                         let frac = prog
                                             .total_bytes
@@ -832,29 +989,59 @@ fn render_model_manager_modal(
                                                     .clamp(0.0, 1.0)
                                             })
                                             .unwrap_or(0.0);
-                                        let text = if prog.downloaded_bytes == 0 {
-                                            tx.connecting_label.to_string()
+                                        let mut parts = Vec::new();
+                                        if prog.downloaded_bytes == 0 {
+                                            if let Some(host) = &prog.active_host {
+                                                parts.push(format!(
+                                                    "{} ({host})",
+                                                    tx.connecting_label
+                                                ));
+                                            } else {
+                                                parts.push(tx.connecting_label.to_string());
+                                            }
                                         } else if let Some(tot) = prog.total_bytes {
-                                            format!(
+                                            parts.push(format!(
                                                 "{} / {}",
                                                 format_bytes_mb(prog.downloaded_bytes),
                                                 format_bytes_mb(tot)
-                                            )
+                                            ));
                                         } else {
-                                            format_bytes_mb(prog.downloaded_bytes)
-                                        };
-                                        (frac, text)
+                                            parts.push(format_bytes_mb(prog.downloaded_bytes));
+                                        }
+                                        if prog.downloaded_bytes > 0 {
+                                            if let Some(bps) = prog.bytes_per_sec {
+                                                parts.push(format_speed(bps));
+                                            }
+                                            if let Some(host) = &prog.active_host {
+                                                parts.push(host.clone());
+                                            }
+                                        }
+                                        (frac, parts.join("  ·  "))
                                     }
                                     None => (0.0, tx.connecting_label.to_string()),
                                 };
                                 ui.add_space(t.space_xs);
-                                ui.add(ProgressBar::new(frac).text(text));
+                                labeled_progress_bar(ui, t, frac, &text);
                             }
                         });
                         ui.add_space(t.space_xs);
                     }
                 });
-        });
+        };
+
+        if class == ViewportClass::Immediate {
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(t.bg_canvas)
+                        .inner_margin(egui::Margin::same(16)),
+                )
+                .show(ui, |ui| draw_body(ui));
+        } else {
+            draw_body(ui);
+        }
+    });
+
     if copied_notice {
         state.model_modal_banner = Some(ActionBanner {
             kind: BannerKind::Info,
@@ -862,7 +1049,9 @@ fn render_model_manager_modal(
             detail: tx.url_copied_detail.to_string(),
         });
     }
-    state.show_model_manager = open;
+    if should_close {
+        state.show_model_manager = false;
+    }
 }
 
 fn render_status_bar(ui: &mut Ui, t: &DesignTokens, tx: &UiText, state: &LoopforgeUiState) {

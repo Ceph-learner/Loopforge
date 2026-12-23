@@ -68,4 +68,13 @@ fn execution_and_dsp_short_audio_errors_are_actionable_and_sanitized() {
         has_partial: true,
     });
     assert!(with_partial.detail(Language::ZhCn).contains("已保留 .part"));
+
+    let paused = format_model_error(&ModelError::DownloadPaused {
+        model: "htdemucs-6s".to_string(),
+        downloaded_bytes: 29 * 1024 * 1024,
+    });
+    assert!(paused.title(Language::ZhCn).contains("暂停"));
+    assert!(paused.detail(Language::ZhCn).contains("29.0 MB"));
+    assert!(paused.title(Language::En).contains("paused"));
+    assert!(paused.detail(Language::En).contains("29.0 MB"));
 }

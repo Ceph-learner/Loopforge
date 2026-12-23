@@ -169,13 +169,32 @@ pub fn status_pill(ui: &mut Ui, t: &DesignTokens, text: &str, fg: Color32, bg: C
         });
 }
 
-/// Custom painted waveform envelope viewport with live peak readout and empty guidance.
+/// Compute gentle visual auto-zoom gain for quiet waveforms so `-24 dB` captures stay readable
+/// while leaving silence and normal-level tracks unscaled.
+pub fn waveform_visual_gain(max_abs: f32) -> f32 {
+    if max_abs > 0.002 && max_abs < 0.5 {
+        (0.85 / max_abs).clamp(1.0, 8.0)
+    } else {
+        1.0
+    }
+}
+
+/// Sleek progress bar with high-contrast label rendered above the track so text never clips
+/// or turns illegible against the accent fill at low percentages.
+pub fn labeled_progress_bar(ui: &mut Ui, t: &DesignTokens, fraction: f32, label: &str) {
+    ui.label(egui::RichText::new(label).size(11.5).color(t.text_primary));
+    ui.add_space(2.0);
+    ui.add(egui::ProgressBar::new(fraction.clamp(0.0, 1.0)).desired_height(6.0));
+}
+
+/// Custom painted waveform envelope viewport with live peak readout, auto visual zoom, and empty guidance.
 pub fn waveform_view(
     ui: &mut Ui,
     t: &DesignTokens,
     peaks: &[(f32, f32)],
     live_peak: f32,
     empty_hint: &str,
+    zoom_prefix: &str,
 ) {
     let desired = Vec2::new(ui.available_width().max(120.0), 112.0);
     let (rect, _resp) = ui.allocate_exact_size(desired, Sense::hover());
@@ -232,16 +251,29 @@ pub fn waveform_view(
             t.text_muted,
         );
     } else {
+        let max_abs = peaks
+            .iter()
+            .fold(0.0_f32, |acc, &(lo, hi)| acc.max(lo.abs()).max(hi.abs()));
+        let gain = waveform_visual_gain(max_abs);
         let inner = rect.shrink2(Vec2::new(10.0, 10.0));
         let bar_w = inner.width() / peaks.len().max(1) as f32;
         let half_h = inner.height() * 0.48;
         for (i, &(min_v, max_v)) in peaks.iter().enumerate() {
             let x = inner.left() + (i as f32 + 0.5) * bar_w;
-            let y1 = mid_y - max_v.clamp(0.0, 1.0) * half_h;
-            let y2 = mid_y - min_v.clamp(-1.0, 0.0) * half_h;
+            let y1 = mid_y - (max_v * gain).clamp(0.0, 1.0) * half_h;
+            let y2 = mid_y - (min_v * gain).clamp(-1.0, 0.0) * half_h;
             painter.line_segment(
                 [pos2(x, y1), pos2(x, y2.max(y1 + 1.5))],
                 Stroke::new((bar_w * 0.72).clamp(1.0, 3.0), t.accent),
+            );
+        }
+        if gain > 1.15 {
+            painter.text(
+                pos2(rect.right() - 10.0, rect.top() + 8.0),
+                Align2::RIGHT_TOP,
+                format!("{zoom_prefix} ×{gain:.1}"),
+                FontId::proportional(10.5),
+                t.text_muted,
             );
         }
     }

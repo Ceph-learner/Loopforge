@@ -107,8 +107,17 @@ fn headless_egui_renders_bilingual_dark_and_light_themes_without_panic() {
             row.active_progress = Some(loopforge_models::DownloadProgress {
                 downloaded_bytes: 12 * 1024 * 1024,
                 total_bytes: Some(64 * 1024 * 1024),
+                bytes_per_sec: Some(4 * 1024 * 1024),
+                active_host: Some("gh-proxy.com".to_string()),
             });
         }
+        if let Some(row) = state.model_rows.get_mut(2) {
+            row.is_downloading = false;
+            row.status = loopforge_models::ModelStatus::PartialDownload {
+                downloaded_bytes: 29 * 1024 * 1024,
+            };
+        }
+        state.using_custom_models_dir = true;
         let mut out = ctx.run_ui(input.clone(), |ui| {
             let cmds = render_root(ui, &mut state);
             assert!(cmds.is_empty());
@@ -117,9 +126,13 @@ fn headless_egui_renders_bilingual_dark_and_light_themes_without_panic() {
         state.is_capturing = false;
         state.source_mode = loopforge_ui::SourceMode::OfflineFile;
         state.model_modal_banner = None;
+        state.using_custom_models_dir = false;
         if let Some(row) = state.model_rows.get_mut(1) {
             row.is_downloading = false;
             row.active_progress = None;
+        }
+        if let Some(row) = state.model_rows.get_mut(2) {
+            row.status = loopforge_models::ModelStatus::NotInstalled;
         }
     }
 }
@@ -172,4 +185,24 @@ fn button_styles_differentiate_disabled_state_and_keep_dark_icon_contrast() {
         assert_ne!(icon_on.fg, icon_off.fg);
         assert_ne!(icon_on.fill, t.bg_panel);
     }
+}
+
+#[test]
+fn waveform_visual_gain_boosts_quiet_signal_and_leaves_silence_or_loud_unchanged() {
+    use loopforge_ui::widgets::waveform_visual_gain;
+
+    assert_eq!(waveform_visual_gain(0.0), 1.0);
+    assert_eq!(waveform_visual_gain(0.001), 1.0);
+    // Quiet -24 dB capture (~0.062) scales up clearly (capped at 8x).
+    let quiet = waveform_visual_gain(0.062);
+    assert!(
+        quiet > 7.9 && quiet <= 8.0,
+        "unexpected quiet gain: {quiet}"
+    );
+    // Moderate signal (~0.25) zooms to ~3.4x.
+    let mid = waveform_visual_gain(0.25);
+    assert!((mid - 3.4).abs() < 0.1, "unexpected mid gain: {mid}");
+    // Loud normalized music (>= 0.5) stays unscaled.
+    assert_eq!(waveform_visual_gain(0.5), 1.0);
+    assert_eq!(waveform_visual_gain(0.95), 1.0);
 }

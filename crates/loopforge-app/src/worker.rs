@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -15,7 +17,10 @@ use loopforge_dsp::{
     SheetSage2UpgradeDescriptor, StemSeparator,
 };
 use loopforge_inference::{ProviderPreference, ensure_ort_initialized};
-use loopforge_models::{DownloadProgress, ModelId, ModelStatus, ModelStore, model_spec};
+use loopforge_models::{
+    DownloadControl, DownloadProgress, DownloadSourcePolicy, ModelError, ModelId, ModelStatus,
+    ModelStore, SlowSourcePolicy, model_spec,
+};
 
 /// Bounded jobs dispatched from the UI thread to the single inference worker thread.
 pub enum WorkerJob {
@@ -29,6 +34,7 @@ pub enum WorkerJob {
     TranscribeDrums(AudioBuffer),
     TranscribeBass(AudioBuffer),
     InvalidateModel(ModelId),
+    UpdateModelStore(ModelStore),
     Shutdown,
 }
 
@@ -36,6 +42,7 @@ pub enum WorkerJob {
 pub enum WorkerEvent {
     AudioLoaded {
         label: String,
+        source_path: PathBuf,
         audio: AudioBuffer,
     },
     KeyDetected(KeyDetectionResult),
@@ -98,19 +105,16 @@ impl Drop for AppWorker {
     }
 }
 
-/// Jobs executed on the dedicated model download/import thread so network transfers never block
-/// audio decoding or ONNX inference.
-pub enum DownloadJob {
-    DownloadModel { id: ModelId, offline_mode: bool },
-    ImportModel { id: ModelId, src: PathBuf },
-    Shutdown,
-}
-
 /// Progress and completion events emitted by `DownloadWorker`.
 pub enum DownloadEvent {
     Progress {
         id: ModelId,
         progress: DownloadProgress,
+    },
+    Paused {
+        id: ModelId,
+        status: ModelStatus,
+        downloaded_bytes: u64,
     },
     Finished {
         id: ModelId,
@@ -123,43 +127,252 @@ pub enum DownloadEvent {
     },
 }
 
-/// Dedicated background worker for model downloads and manual SHA-256-verified imports.
+/// Concurrent per-model background downloader supporting pause/resume, manual mirror switching,
+/// offline SHA-256 imports, and live storage-root reconfiguration.
 pub struct DownloadWorker {
-    tx: SyncSender<DownloadJob>,
-    rx: Receiver<DownloadEvent>,
-    join: Option<JoinHandle<()>>,
+    store: Arc<Mutex<ModelStore>>,
+    active: Arc<Mutex<HashMap<ModelId, Arc<DownloadControl>>>>,
+    handles: Mutex<Vec<JoinHandle<()>>>,
+    evt_tx: SyncSender<DownloadEvent>,
+    evt_rx: Receiver<DownloadEvent>,
 }
 
 impl DownloadWorker {
     pub fn spawn(store: ModelStore) -> Self {
-        let (job_tx, job_rx) = mpsc::sync_channel::<DownloadJob>(8);
-        let (evt_tx, evt_rx) = mpsc::sync_channel::<DownloadEvent>(64);
-
-        let join = thread::Builder::new()
-            .name("loopforge-downloader".to_string())
-            .spawn(move || run_download_loop(store, job_rx, evt_tx))
-            .expect("failed to spawn model download worker thread");
-
+        let (evt_tx, evt_rx) = mpsc::sync_channel::<DownloadEvent>(128);
         Self {
-            tx: job_tx,
-            rx: evt_rx,
-            join: Some(join),
+            store: Arc::new(Mutex::new(store)),
+            active: Arc::new(Mutex::new(HashMap::new())),
+            handles: Mutex::new(Vec::new()),
+            evt_tx,
+            evt_rx,
         }
     }
 
-    pub fn submit(&self, job: DownloadJob) -> Result<(), String> {
-        self.tx
-            .try_send(job)
-            .map_err(|_| "下载队列繁忙，请等待当前任务完成 / Download queue is busy.".to_string())
+    fn reap_finished_handles(&self) {
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        let mut remaining = Vec::with_capacity(handles.len());
+        for handle in handles.drain(..) {
+            if handle.is_finished() {
+                let _ = handle.join();
+            } else {
+                remaining.push(handle);
+            }
+        }
+        *handles = remaining;
+    }
+
+    pub fn has_active_downloads(&self) -> bool {
+        !self
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
+    pub fn update_store(&self, new_store: ModelStore) {
+        let mut guard = self.store.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = new_store;
+    }
+
+    pub fn start_download(
+        &self,
+        id: ModelId,
+        offline_mode: bool,
+        policy: DownloadSourcePolicy,
+    ) -> Result<(), String> {
+        self.reap_finished_handles();
+        let control = Arc::new(DownloadControl::new());
+        {
+            let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            if active.contains_key(&id) {
+                return Err(format!(
+                    "{} 已在下载或导入中 / already downloading or importing.",
+                    id.as_str()
+                ));
+            }
+            active.insert(id, Arc::clone(&control));
+        }
+
+        let mut store_snapshot = self.store.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        store_snapshot.set_offline_mode(offline_mode);
+
+        let candidates = model_spec(id).candidate_sources(policy);
+        let active_ref = Arc::clone(&self.active);
+        let tx = self.evt_tx.clone();
+        let thread_name = format!("loopforge-dl-{}", id.as_str());
+
+        let join = thread::Builder::new()
+            .name(thread_name)
+            .spawn(move || {
+                if candidates.is_empty() {
+                    let _ = tx.send(DownloadEvent::Error {
+                        id,
+                        status: store_snapshot.status(id),
+                        error: LocalizedError::new(
+                            "暂无自动下载地址",
+                            "Automatic download unavailable",
+                            "该模型槽位暂未固定下载链接，请使用“手动导入本地文件...”。",
+                            "No automatic download URL is configured for this model slot. Use 'Import Local File...'.",
+                        ),
+                    });
+                } else {
+                    let tx_prog = tx.clone();
+                    match store_snapshot.download_with_candidates(
+                        id,
+                        &candidates,
+                        &control,
+                        SlowSourcePolicy::default(),
+                        |progress| {
+                            let _ = tx_prog.try_send(DownloadEvent::Progress { id, progress });
+                        },
+                    ) {
+                        Ok(_) => {
+                            let _ = tx.send(DownloadEvent::Finished {
+                                id,
+                                status: store_snapshot.status(id),
+                            });
+                        }
+                        Err(ModelError::DownloadPaused {
+                            downloaded_bytes, ..
+                        }) => {
+                            let _ = tx.send(DownloadEvent::Paused {
+                                id,
+                                status: store_snapshot.status(id),
+                                downloaded_bytes,
+                            });
+                        }
+                        Err(err) => {
+                            let _ = tx.send(DownloadEvent::Error {
+                                id,
+                                status: store_snapshot.status(id),
+                                error: format_model_error(&err),
+                            });
+                        }
+                    }
+                }
+                active_ref
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+            });
+
+        match join {
+            Ok(handle) => {
+                self.handles
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(handle);
+                Ok(())
+            }
+            Err(err) => {
+                self.active
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                Err(format!(
+                    "无法启动下载线程 / Failed to spawn download thread: {err}"
+                ))
+            }
+        }
+    }
+
+    pub fn pause_download(&self, id: ModelId) {
+        if let Some(ctrl) = self
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+        {
+            ctrl.request_pause();
+        }
+    }
+
+    pub fn switch_source(&self, id: ModelId) {
+        if let Some(ctrl) = self
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+        {
+            ctrl.request_switch_source();
+        }
+    }
+
+    pub fn import_model(&self, id: ModelId, src: PathBuf) -> Result<(), String> {
+        self.reap_finished_handles();
+        let control = Arc::new(DownloadControl::new());
+        {
+            let mut active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            if active.contains_key(&id) {
+                return Err(format!(
+                    "{} 正在下载中，请先暂停再导入 / Pause active download before importing.",
+                    id.as_str()
+                ));
+            }
+            active.insert(id, control);
+        }
+
+        let store_snapshot = self.store.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let active_ref = Arc::clone(&self.active);
+        let tx = self.evt_tx.clone();
+        let thread_name = format!("loopforge-imp-{}", id.as_str());
+
+        let join = thread::Builder::new().name(thread_name).spawn(move || {
+            match store_snapshot.import_local_file(id, &src) {
+                Ok(_) => {
+                    let _ = tx.send(DownloadEvent::Finished {
+                        id,
+                        status: store_snapshot.status(id),
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(DownloadEvent::Error {
+                        id,
+                        status: store_snapshot.status(id),
+                        error: format_model_error(&err),
+                    });
+                }
+            }
+            active_ref
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+        });
+
+        match join {
+            Ok(handle) => {
+                self.handles
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(handle);
+                Ok(())
+            }
+            Err(err) => {
+                self.active
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                Err(format!(
+                    "无法启动导入线程 / Failed to spawn import thread: {err}"
+                ))
+            }
+        }
     }
 
     pub fn try_recv(&self) -> Option<DownloadEvent> {
-        self.rx.try_recv().ok()
+        self.evt_rx.try_recv().ok()
     }
 
     pub fn shutdown(&mut self) {
-        let _ = self.tx.try_send(DownloadJob::Shutdown);
-        if let Some(handle) = self.join.take() {
+        {
+            let active = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            for ctrl in active.values() {
+                ctrl.request_pause();
+            }
+        }
+        let mut handles = self.handles.lock().unwrap_or_else(|e| e.into_inner());
+        for handle in handles.drain(..) {
             let _ = handle.join();
         }
     }
@@ -171,68 +384,7 @@ impl Drop for DownloadWorker {
     }
 }
 
-fn run_download_loop(
-    mut store: ModelStore,
-    rx: Receiver<DownloadJob>,
-    tx: SyncSender<DownloadEvent>,
-) {
-    while let Ok(job) = rx.recv() {
-        match job {
-            DownloadJob::Shutdown => break,
-            DownloadJob::DownloadModel { id, offline_mode } => {
-                store.set_offline_mode(offline_mode);
-                let Some(url) = model_spec(id).default_urls.first().copied() else {
-                    let _ = tx.send(DownloadEvent::Error {
-                        id,
-                        status: store.status(id),
-                        error: LocalizedError::new(
-                            "暂无自动下载地址",
-                            "Automatic download unavailable",
-                            "该模型槽位暂未固定下载链接，请使用“手动导入本地文件...”。",
-                            "No automatic download URL is configured for this model slot. Use 'Import Local File...'.",
-                        ),
-                    });
-                    continue;
-                };
-                let tx_prog = tx.clone();
-                match store.download_with_resume(id, url, |progress| {
-                    let _ = tx_prog.try_send(DownloadEvent::Progress { id, progress });
-                }) {
-                    Ok(_) => {
-                        let _ = tx.send(DownloadEvent::Finished {
-                            id,
-                            status: store.status(id),
-                        });
-                    }
-                    Err(err) => {
-                        let _ = tx.send(DownloadEvent::Error {
-                            id,
-                            status: store.status(id),
-                            error: format_model_error(&err),
-                        });
-                    }
-                }
-            }
-            DownloadJob::ImportModel { id, src } => match store.import_local_file(id, &src) {
-                Ok(_) => {
-                    let _ = tx.send(DownloadEvent::Finished {
-                        id,
-                        status: store.status(id),
-                    });
-                }
-                Err(err) => {
-                    let _ = tx.send(DownloadEvent::Error {
-                        id,
-                        status: store.status(id),
-                        error: format_model_error(&err),
-                    });
-                }
-            },
-        }
-    }
-}
-
-fn run_worker_loop(store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSender<WorkerEvent>) {
+fn run_worker_loop(mut store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSender<WorkerEvent>) {
     // Keep loaded ONNX sessions strictly confined to this single worker thread.
     // `cached_htdemucs` (~1.1 GB peak RAM) is mutually exclusive with MDX/ADTOF and
     // released lazily after 120 seconds of inactivity.
@@ -263,6 +415,13 @@ fn run_worker_loop(store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSender<Wo
                     &mut cached_adtof,
                 );
             }
+            WorkerJob::UpdateModelStore(new_store) => {
+                cached_drone = None;
+                cached_mdx = None;
+                cached_htdemucs = None;
+                cached_adtof = None;
+                store = new_store;
+            }
             WorkerJob::DecodeFile(path) => match decode_file(&path) {
                 Ok(audio) => {
                     let label = path
@@ -270,7 +429,11 @@ fn run_worker_loop(store: ModelStore, rx: Receiver<WorkerJob>, tx: SyncSender<Wo
                         .and_then(|n| n.to_str())
                         .unwrap_or("audio")
                         .to_string();
-                    let _ = tx.send(WorkerEvent::AudioLoaded { label, audio });
+                    let _ = tx.send(WorkerEvent::AudioLoaded {
+                        label,
+                        source_path: path,
+                        audio,
+                    });
                 }
                 Err(err) => {
                     let _ = tx.send(WorkerEvent::Error(format_audio_error(&err)));

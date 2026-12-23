@@ -85,6 +85,50 @@ pub enum HashPolicy {
     PendingVerification,
 }
 
+/// Preferred mirror ordering strategy for automatic model downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DownloadSourcePolicy {
+    /// Try domestic mirrors directly first, then official upstream (via system proxy), then mirrors via proxy.
+    #[default]
+    Auto,
+    /// Same ordering as `Auto`, preferring China acceleration mirrors before official upstream.
+    MirrorFirst,
+    /// Try official upstream first (via system proxy), then fall back to mirrors.
+    OfficialFirst,
+}
+
+/// Concrete download attempt URL and proxy/redirect policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadCandidate {
+    pub url: String,
+    pub bypass_proxy: bool,
+    pub reject_hf_origin_redirect: bool,
+}
+
+/// Extract a concise host label for progress display without panicking on malformed URLs.
+pub fn url_host_label(url: &str) -> String {
+    let without_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, rest)| rest)
+        .unwrap_or(authority);
+    let host = if let Some(inner) = host_port.strip_prefix('[') {
+        inner.split(']').next().unwrap_or(host_port)
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    if host.is_empty() {
+        url.to_string()
+    } else {
+        host.to_string()
+    }
+}
+
+fn is_hf_mirror(url: &str) -> bool {
+    url.starts_with("https://hf-mirror.com/") || url.starts_with("http://hf-mirror.com/")
+}
+
 /// Static specification of a registered model slot.
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct ModelSpec {
@@ -96,7 +140,62 @@ pub struct ModelSpec {
     pub hash_policy: HashPolicy,
     pub expected_bytes: Option<u64>,
     pub default_urls: &'static [&'static str],
+    pub mirror_urls: &'static [&'static str],
     pub license: LicenseNotice,
+}
+
+impl ModelSpec {
+    /// Build ordered failover candidates according to the selected source policy.
+    /// Every candidate is strictly verified by the same pinned SHA-256 digest before use.
+    pub fn candidate_sources(&self, policy: DownloadSourcePolicy) -> Vec<DownloadCandidate> {
+        let mut out = Vec::new();
+        let push_mirrors_direct = |out: &mut Vec<DownloadCandidate>| {
+            for &url in self.mirror_urls {
+                out.push(DownloadCandidate {
+                    url: url.to_string(),
+                    bypass_proxy: true,
+                    reject_hf_origin_redirect: is_hf_mirror(url),
+                });
+            }
+        };
+        let push_official = |out: &mut Vec<DownloadCandidate>| {
+            for &url in self.default_urls {
+                out.push(DownloadCandidate {
+                    url: url.to_string(),
+                    bypass_proxy: false,
+                    reject_hf_origin_redirect: false,
+                });
+            }
+        };
+        let push_mirrors_proxied = |out: &mut Vec<DownloadCandidate>| {
+            for &url in self.mirror_urls {
+                out.push(DownloadCandidate {
+                    url: url.to_string(),
+                    bypass_proxy: false,
+                    reject_hf_origin_redirect: false,
+                });
+            }
+        };
+
+        match policy {
+            DownloadSourcePolicy::Auto | DownloadSourcePolicy::MirrorFirst => {
+                push_mirrors_direct(&mut out);
+                push_official(&mut out);
+                push_mirrors_proxied(&mut out);
+            }
+            DownloadSourcePolicy::OfficialFirst => {
+                push_official(&mut out);
+                push_mirrors_direct(&mut out);
+                push_mirrors_proxied(&mut out);
+            }
+        }
+        out
+    }
+
+    /// True when more than one distinct URL or mirror route is available for failover.
+    pub fn has_multiple_sources(&self) -> bool {
+        self.default_urls.len() + self.mirror_urls.len() > 1
+    }
 }
 
 const ALL_MODELS: [ModelSpec; 5] = [
@@ -110,6 +209,9 @@ const ALL_MODELS: [ModelSpec; 5] = [
         expected_bytes: Some(462_056),
         default_urls: &[
             "https://raw.githubusercontent.com/lvndry/drone/main/weights/drone-v2.onnx",
+        ],
+        mirror_urls: &[
+            "https://gh-proxy.com/https://raw.githubusercontent.com/lvndry/drone/main/weights/drone-v2.onnx",
         ],
         license: LicenseNotice {
             name: "MIT",
@@ -128,6 +230,10 @@ const ALL_MODELS: [ModelSpec; 5] = [
         default_urls: &[
             "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_3.onnx",
         ],
+        mirror_urls: &[
+            "https://gh-proxy.com/https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_3.onnx",
+            "https://ghproxy.net/https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/UVR-MDX-NET-Inst_HQ_3.onnx",
+        ],
         license: LicenseNotice {
             name: "MIT",
             commercial_use_allowed: true,
@@ -144,6 +250,9 @@ const ALL_MODELS: [ModelSpec; 5] = [
         expected_bytes: Some(136_428_532),
         default_urls: &[
             "https://huggingface.co/StemSplitio/htdemucs-6s-onnx/resolve/main/htdemucs_6s_fp16weights.onnx",
+        ],
+        mirror_urls: &[
+            "https://hf-mirror.com/StemSplitio/htdemucs-6s-onnx/resolve/main/htdemucs_6s_fp16weights.onnx",
         ],
         license: LicenseNotice {
             name: "MIT (ONNX export) / Meta Research (weights caveat)",
@@ -162,6 +271,9 @@ const ALL_MODELS: [ModelSpec; 5] = [
         default_urls: &[
             "https://huggingface.co/thebluescreen/adtof-drums-onnx/resolve/main/adtof_frame_rnn.onnx",
         ],
+        mirror_urls: &[
+            "https://hf-mirror.com/thebluescreen/adtof-drums-onnx/resolve/main/adtof_frame_rnn.onnx",
+        ],
         license: LicenseNotice {
             name: "CC BY-NC-SA 4.0",
             commercial_use_allowed: false,
@@ -177,6 +289,7 @@ const ALL_MODELS: [ModelSpec; 5] = [
         hash_policy: HashPolicy::PendingVerification,
         expected_bytes: Some(2_770_000_000),
         default_urls: &[],
+        mirror_urls: &[],
         license: LicenseNotice {
             name: "CC BY-NC 4.0",
             commercial_use_allowed: false,

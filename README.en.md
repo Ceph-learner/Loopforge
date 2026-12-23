@@ -33,11 +33,9 @@ Loopforge is built with pure Rust, native `egui`, and dynamically loaded ONNX Ru
    - Official Microsoft **`onnxruntime.dll` (DirectML 1.24.4)** is bundled for DirectX 12 GPU acceleration with automatic CPU fallback.
    - **`drone-v2.onnx` (0.44 MB, MIT)** is bundled inside the binary for instant offline key detection.
    - Bass MIDI transcription runs pure-Rust **pYIN + Viterbi** with zero external models.
-3. **Optional Models (2-Stem / 6-Stem Separation & Drum Transcription)**: open **Models** in the top bar to download with HTTP `Range` resume or manually import a local copy verified strictly by **SHA-256** regardless of source.
+3. **Optional Models (2-Stem / 6-Stem Separation & Drum Transcription)**: open **Models** in the top bar (opens as an independent resizable native window) to download concurrently with pause/resume and automatic mirror failover, or manually import a local copy verified strictly by **SHA-256** regardless of source.
 
-Models live in a fixed per-user directory independent of CWD or drive letter:
-- Windows: `%LOCALAPPDATA%\Loopforge\models\`
-- Linux: `~/.local/share/loopforge/models/`
+Models and preferences default to a **co-located `data/` folder next to `Loopforge.exe`** (`data/models/` for models; exports default to the loaded audio file's folder or `output/` beside `Loopforge.exe`), avoiding unnecessary C: drive usage. Legacy `%LOCALAPPDATA%\Loopforge\data` model files are migrated automatically on startup when co-located mode is active. If the app directory is read-only, storage falls back to the OS per-user directory, and you can choose a custom folder inside **Models**.
 
 ---
 
@@ -71,7 +69,7 @@ Models live in a fixed per-user directory independent of CWD or drive letter:
 | Application startup | **None** | Always offline |
 | Bundled `drone-v2` key detection | **None** | Always local |
 | Capture, import, separation, MIDI transcription | **None** | Always local |
-| Clicking **Download** in Model Manager | HTTPS `HEAD` / `GET` with `Range` resume | Explicit click; blocked when Offline Mode is ON |
+| Clicking **Download** in Model Manager | HTTPS `HEAD` / `GET` with `Range` resume and mirror failover | Explicit click; pause or switch source anytime; blocked when Offline Mode is ON |
 | Clicking **Import Local File...** | **None** (SHA-256 verified) | Works 100% offline |
 
 ---

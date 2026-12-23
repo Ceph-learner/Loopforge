@@ -2,10 +2,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use loopforge_dsp::{KeyDetectorKind, SeparationModelKind};
+use loopforge_models::DownloadSourcePolicy;
 use loopforge_ui::{Language, ThemeMode};
 use serde::{Deserialize, Serialize};
 
-/// Persisted lightweight user preferences stored beside the fixed model store directory.
+/// Persisted lightweight user preferences stored beside the model store directory.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UserPreferences {
@@ -15,6 +16,8 @@ pub struct UserPreferences {
     pub key_detector_kind: KeyDetectorKind,
     pub separation_model: SeparationModelKind,
     pub bpm: f32,
+    pub download_source_policy: DownloadSourcePolicy,
+    pub custom_models_dir: Option<PathBuf>,
 }
 
 impl Default for UserPreferences {
@@ -26,12 +29,19 @@ impl Default for UserPreferences {
             key_detector_kind: KeyDetectorKind::DroneV2,
             separation_model: SeparationModelKind::MdxNet2Stem,
             bpm: 120.0,
+            download_source_policy: DownloadSourcePolicy::Auto,
+            custom_models_dir: None,
         }
     }
 }
 
 impl UserPreferences {
-    /// Resolve `preferences.json` under the parent of `models_dir` (e.g. `%LOCALAPPDATA%\Loopforge\`).
+    /// Resolve `preferences.json` inside `data_dir` (e.g. `<exe_dir>/data/preferences.json`).
+    pub fn path_for_data_dir(data_dir: &Path) -> PathBuf {
+        data_dir.join("preferences.json")
+    }
+
+    /// Resolve `preferences.json` under the parent of `models_dir`.
     pub fn path_for_models_dir(models_dir: &Path) -> PathBuf {
         models_dir
             .parent()

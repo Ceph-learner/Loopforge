@@ -98,3 +98,22 @@ This file tracks internal engineering sessions, verification scope, and observed
 - **Static Self-Audit**: `frame(false)`, `currentColor`, `unsafe`, and public-doc internal wording all `CLEAN`.
 - **Pending Manual Verification (Windows 11 + RTX 5060 Ti)**:
   - Verify `drone-v2` key detection succeeds on Windows 11, WASAPI `AudioSessionManager` highlights active `QQMusic` PID, live capture timer & waveform scroll during playback, model download works through Windows system proxy (or reports accurate non-`.part` error + Copy URL), and Model Manager drags freely in both X and Y.
+
+## Session 05 — Native Model Manager Viewport, Co-Located Storage, Mirror/Pause Downloader & UI Polish
+- **Date**: 2026-12-23
+- **Branch**: `feat/portable-storage-mirrors-viewport` (from `main` `cd04eb9`, tag `v0.1.3`; no `v0.1.4` tag/release created yet)
+- **Scope**:
+  1. **Independent native OS Model Manager window**: Migrated `render_model_manager_modal` to `ctx.show_viewport_immediate` (`egui 0.38.1`, `model_manager_viewport_id()`), with `820×600` default / `560×380` min size, full edge/corner resizing, dragging outside the main window / onto secondary monitors, `ViewportCommand::Focus` when re-clicked, and automatic `ViewportClass::EmbeddedWindow` fallback in headless tests.
+  2. **Co-located storage & automatic legacy migration**: Added `resolve_default_data_dir()` (`LOOPFORGE_DATA_DIR` > writable `<exe_dir>/data` outside Cargo `target/` > `ProjectDirs::data_local_dir()` fallback), `resolve_default_export_dir()` (loaded audio file's parent dir > `<exe_dir>/output` > `<app_data_dir>/output`), `migrate_legacy_appdata_data()` (moves known `.onnx`/`.part`/`preferences.json` from `%LOCALAPPDATA%\Loopforge\data` and cleans verified duplicates without touching unrelated files), plus Open/Change/Reset Folder controls shared between GUI and CLI (`open_default_store()`). Updated `.github/workflows/release-windows.yml` smoke test to assert co-located `models_dir` on Windows.
+  3. **Pause/resume, concurrent downloads & mirror failover**: Added `ModelError::DownloadPaused`, `DownloadControl`, `DownloadSourcePolicy` (`Auto`, `MirrorFirst`, `OfficialFirst`), `SlowSourcePolicy`, `mirror_urls` (`gh-proxy.com`, `ghproxy.net`, `hf-mirror.com` with `no_proxy()` direct routes and `hf-mirror` origin-redirect rejection), `download_with_candidates()`, and live speed (`bytes_per_sec`) + `active_host` tracking. Rebuilt `DownloadWorker` for concurrent per-model threads, pause, manual source switch, and runtime store switching. Extended `UserPreferences` with backwards-compatible `#[serde(default)]` fields.
+  4. **UI/UX polish from v0.1.3 screenshots**: Added `labeled_progress_bar()` (text above `6 px` bar to eliminate dark-on-purple clipping), `waveform_visual_gain()` (up to `8×` display zoom on quiet captures with corner badge, keeping real dBFS readout), disabled Run buttons with hover tips when separation/drum models are not `Ready`, and default `{base}.wav` / `{base}_drums.mid` / `{base}_bass.mid` export names with MIDI success banners.
+- **SteamOS Local Verification** (`zig-cc` / `zig-ar`, `-j 1`):
+  - `cargo fmt --all -- --check`: passed
+  - `cargo clippy -j 1 --workspace --all-targets -- -D warnings`: passed (0 warnings)
+  - `cargo test -j 1 --workspace`: 43/43 passed (`loopforge-app` 3/3, `loopforge-audio` 5/5, `loopforge-dsp` 14/14, `loopforge-inference` 3/3, `loopforge-models` 14/14, `loopforge-ui` 4/4)
+  - `cargo check -j 1 --target x86_64-pc-windows-msvc -p loopforge-audio -p loopforge-inference`: passed (`1.38s`)
+  - `cargo deny check licenses`: `licenses ok`
+  - Live ONNX Runtime `1.32.0` CPU EP tests: `ort_contract` 3/3 passed (`0.16s`), `real_drone_v2_end_to_end_key_detection_on_harmonic_progression` passed (`C Minor`, `conf=0.138`, `14.2ms`)
+- **Static Self-Audit**: Zero `unsafe`, zero `frame(false)`, zero `currentColor`, zero AI-collaboration wording in public docs.
+- **Pending Manual Verification (Windows 11 + RTX 5060 Ti)**:
+  - Verify native Model Manager window resizes and drags across monitors on Windows 11, co-located `<exe_dir>\data\models` and legacy `%LOCALAPPDATA%` migration, sibling export folders, concurrent download pause/resume & China mirror failover speed, and visual polish per [WINDOWS_VERIFICATION.md](WINDOWS_VERIFICATION.md).

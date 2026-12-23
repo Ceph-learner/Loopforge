@@ -26,7 +26,7 @@ cargo run -p loopforge-app -- --list-models
 cargo run -p loopforge-app -- --list-processes
 ```
 Verify:
-- `models_dir` resolves under `%LOCALAPPDATA%\Loopforge\models` regardless of current drive/directory.
+- `models_dir` resolves to co-located `<exe_dir>\data\models` when the executable directory is writable (and not inside Cargo `target\`), falling back to `%LOCALAPPDATA%\Loopforge\data\models` only when read-only.
 - `drone-v2` verifies SHA-256 `d0f0f1dff52150b8c3fe1b7d70958a6fe17cdb862ba921421fecefeb4d302d0f`.
 
 ## 4. Manual Model Import Verification (Offline)
@@ -73,3 +73,6 @@ Verify manually:
 6. Offline Mode toggle blocks downloads while local file import still succeeds.
 7. System Default Loopback and Process Loopback (e.g., browser or music player PID) record cleanly, show live peak level movement, stop without crashing, and export valid WAV audio.
 8. Closing the window while idle or right after stopping capture exits cleanly with zero hanging processes.
+9. **Independent Model Manager OS window**: Open **Models**, drag it outside the main Loopforge window (or onto a second monitor), resize from every edge/corner, and close it with its OS titlebar button.
+10. **Co-located storage, legacy migration, and export folders**: Confirm **Models** displays `<exe_dir>\data\models` (and **Open Folder** / **Change Folder...** work). When upgrading from `v0.1.3`, confirm previously downloaded models or `.part` files under `%LOCALAPPDATA%\Loopforge\data\models` migrate out of C: drive. Confirm WAV/MIDI save dialogs default to the opened audio file's folder, or `<exe_dir>\output\` after live capture.
+11. **Pause/resume, concurrent downloads & mirror switching**: Start downloading two models at once, observe live speed (`KB/s` or `MB/s`) and active host rendered cleanly above each bar, click **Pause** and **Resume**, click **Switch Source**, and test the source-policy dropdown (`Auto failover` / `China mirrors first` / `Official upstream first`).
